@@ -5,7 +5,8 @@ import { HaltedError } from "../src/governor.ts";
 import { checkNarrative } from "../src/agents/integrity.ts";
 import { LiveKeyRefusedError, railsFromEnv, StripeTestRail } from "../src/rails/index.ts";
 import { readEnv } from "../src/config.ts";
-import { formatProfile, score, verifyChain } from "../src/zhc.ts";
+import { formatProfile, isAttenuationOf, score, verifyChain, type Mandate } from "../src/zhc.ts";
+import { baseMandates, clampToParent } from "../src/mandates.ts";
 import { count, jsonl, last, measuredRequest, testDesk } from "./helpers.ts";
 
 test("mandates are enforced at the point of action: a denial executes nothing and records conduct.mandate_blocked", async () => {
@@ -164,4 +165,20 @@ test("live Stripe keys are refused; only sk_test_ keys construct a Stripe rail",
   assert.throws(() => railsFromEnv(readEnv({ STRIPE_SECRET_KEY: "sk_live_abc" })), /LIVE key/);
   assert.equal(new StripeTestRail("sk_test_123").id, "stripe-test");
   assert.deepEqual(railsFromEnv(readEnv({})).map((r) => r.id), ["simulated-primary", "simulated-backup"]);
+});
+
+test("a delegated mandate never releases more without review than its parent", () => {
+  const parent = baseMandates("2026-07-01T00:00:00Z").assessor; // every report reviewed at launch
+  const child: Mandate = {
+    ...parent,
+    id: "child",
+    issuer: "agent:assessor",
+    subject: "agent:monitor",
+    scopes: [{ action: "service.deliver", domain: "delivery", limits: { per_action: usd(300) } }],
+    progression: [],
+  };
+  assert.equal(isAttenuationOf(child, parent).ok, false, "no review band at all would be an escalation");
+  const clamped = clampToParent(child, parent);
+  assert.deepEqual(clamped.scopes[0].require_approval_over, usd(0));
+  assert.equal(isAttenuationOf(clamped, parent).ok, true);
 });

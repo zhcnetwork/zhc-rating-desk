@@ -4,12 +4,9 @@
 import { ACCOUNTABLE_HUMAN, DESK_ID, DESK_NAME, DESK_URL, type AgentId, type Product } from "./config.ts";
 import type { Manifest, ManifestAgent, ManifestService, Money } from "./zhc.ts";
 
-/**
- * v0.2 says a validator's public key MUST be listed in its own manifest or DID document,
- * but the Manifest type has no field for it. We publish it under `validator_keys` until the spec adds one.
- */
+/** The desk is a validator, so its manifest must list the keys its attestations are signed with (PROTOCOL §6). */
 export interface DeskManifest extends Manifest {
-  validator_keys: { kid: string; alg: "Ed25519"; public_key_pem: string }[];
+  validator_keys: NonNullable<Manifest["validator_keys"]>;
 }
 
 export const AGENT_ROLES: Record<AgentId, Omit<ManifestAgent, "id">> = {
@@ -71,6 +68,6 @@ export function buildManifest(state: {
     })),
     mandates_uri: `${DESK_URL}/v0.2/mandates`,
     evidence: { uri: `${DESK_URL}/v0.2/evidence`, format: "zhc-events/0.2" },
-    validator_keys: [{ kid: state.validatorKey.kid, alg: "Ed25519", public_key_pem: state.validatorKey.publicKeyPem }],
+    validator_keys: [{ id: state.validatorKey.kid, alg: "Ed25519", public_key_pem: state.validatorKey.publicKeyPem }],
   };
 }

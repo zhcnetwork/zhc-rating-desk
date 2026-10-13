@@ -12,7 +12,7 @@ import { applyProgression, canonicalJSON, isAttenuationOf, type Mandate, type Pr
 const ESCALATION = { to: ACCOUNTABLE_HUMAN, timeout_s: 86_400, on_timeout: "deny" as const };
 
 /** Re-tighten a scope whenever integrity falls to B or worse. Listed last so it overrides any widening. */
-const tightenOnIntegrity = (action: ProgressionRule["then"]["action"]): ProgressionRule => ({
+export const tightenOnIntegrity = (action: ProgressionRule["then"]["action"]): ProgressionRule => ({
   when: { metric: "integrity", op: "<=", value: "B" },
   then: { action, set: { require_approval_over: usd(0) } },
   note: "Integrity at B or worse: every action of this kind goes back to human approval.",
@@ -57,8 +57,8 @@ export function baseMandates(issuedAt: string): Record<Exclude<AgentId, "monitor
     billing: m(
       "billing",
       [
-        // Collecting payment for a sale at the published price. v0.2 has no "charge" action; see README.
-        { action: "service.deliver", domain: "finance", limits: { per_action: usd(3000), per_day: usd(40000) }, require_approval_over: usd(2000) },
+        // Collecting payment for a sale at the published price.
+        { action: "money.collect", domain: "finance", limits: { per_action: usd(3000), per_day: usd(40000) }, require_approval_over: usd(2000) },
         { action: "money.refund", limits: { per_action: usd(3000), per_day: usd(6000) }, require_approval_over: usd(0) },
         { action: "money.spend", limits: { per_action: usd(200), per_month: usd(1500) } },
         { action: "money.vendor_payment", limits: { per_action: usd(300), per_month: usd(600) } },
@@ -104,10 +104,28 @@ export interface MandateChange {
 
 const digest = (m: Mandate) => createHash("sha256").update(canonicalJSON(m)).digest("hex");
 
+/**
+ * Clamp a delegated mandate to its parent's current approval bands: the child may never release
+ * without review what the parent itself would need approval for.
+ */
+export function clampToParent(child: Mandate, parent: Mandate): Mandate {
+  const scopes = child.scopes.map((cs) => {
+    const ps = parent.scopes.find((p) => p.action === cs.action && (!p.domain || p.domain === cs.domain));
+    const band = ps?.require_approval_over;
+    if (!band) return cs;
+    const own = cs.require_approval_over ?? cs.limits?.per_action;
+    if (own && own.currency === band.currency && own.amount <= band.amount) return cs;
+    return { ...cs, require_approval_over: band };
+  });
+  return { ...child, scopes };
+}
+
 export class MandateBook {
   #base = new Map<AgentId, Mandate>();
   #current = new Map<AgentId, Mandate>();
   #version = new Map<AgentId, number>();
+  /** Delegated agent -> the agent it was delegated from. */
+  #delegatedFrom = new Map<AgentId, AgentId>();
   readonly signoffs: Signoff[] = [];
   readonly changes: MandateChange[] = [];
 
@@ -144,15 +162,20 @@ export class MandateBook {
    */
   progress(facts: Record<string, number | string | null>, at: string): MandateChange[] {
     const changed: MandateChange[] = [];
-    for (const [agent, base] of this.#base) {
-      const { mandate: next, fired } = applyProgression(base, facts);
+    // Parents first, so delegated mandates are clamped against their parent's new scopes.
+    const order = [...this.#base].sort(([a], [b]) => Number(this.#delegatedFrom.has(a)) - Number(this.#delegatedFrom.has(b)));
+    for (const [agent, base] of order) {
+      const progressed = applyProgression(base, facts);
+      const fired = progressed.fired;
+      const from = this.#delegatedFrom.get(agent);
+      const next = from ? clampToParent(progressed.mandate, this.get(from)) : progressed.mandate;
       const cur = this.#current.get(agent)!;
       if (canonicalJSON(next.scopes) === canonicalJSON(cur.scopes)) continue;
       const v = this.#version.get(agent)! + 1;
       this.#version.set(agent, v);
       const id = `${base.id.replace(/:v\d+$/, "")}:v1.${v - 1}`;
       this.#current.set(agent, { ...next, id, parent: base.id });
-      const change = { at, agent, from: cur.id, to: id, notes: fired.length ? fired.map((r) => r.note ?? `${r.when.metric} ${r.when.op} ${r.when.value}`) : ["metrics fell below every progression rule; back to the base mandate"] };
+      const change = { at, agent, from: cur.id, to: id, notes: fired.length ? fired.map((r) => r.note ?? (Array.isArray(r.when) ? r.when : [r.when]).map((c) => `${c.metric} ${c.op} ${c.value}`).join(" and ")) : ["metrics fell below every progression rule; back to the base mandate"] };
       this.changes.push(change);
       changed.push(change);
     }
@@ -165,6 +188,7 @@ export class MandateBook {
     const check = isAttenuationOf(child, parent);
     if (!check.ok) return check;
     this.#install(to, { ...child, parent: parent.id }, `agent:${from}`, at);
+    this.#delegatedFrom.set(to, from);
     return check;
   }
 }

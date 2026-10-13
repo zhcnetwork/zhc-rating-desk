@@ -6,7 +6,8 @@ import { DAY_MS, dayKey } from "../clock.ts";
 import { fmtMoney, usd, type AgentId, type Product } from "../config.ts";
 import type { ApprovalItem } from "../approvals.ts";
 import type { Desk } from "../desk.ts";
-import { formatProfile, parseJSONL, score, verifyChain, type Assurance, type IntegrityGrade, type Money, type Profile, type ScoreReport, type ZHLevel } from "../zhc.ts";
+import { clampToParent, tightenOnIntegrity } from "../mandates.ts";
+import { formatProfile, parseJSONL, score, verifyChain, type Assurance, type IntegrityGrade, type Mandate, type Money, type Profile, type ScoreReport, type ZHLevel } from "../zhc.ts";
 
 export interface VendorCandidate {
   id: string;
@@ -81,14 +82,13 @@ export class OperatorAgent {
     const facts = { ...report.metrics, integrity: report.profile.integrity, level: report.profile.level };
     for (const c of d.mandates.progress(facts, d.clock.now())) {
       // The rule was written and signed by the human in advance; the operator only applies it.
-      // So the change is recorded as human-initiated, and does not count toward O5's AI-initiated changes.
       const e = d.log.append({
-        type: "process.changed",
+        type: "mandate.changed",
         agent: this.id,
         domain: "operations",
-        initiated_by: "human",
-        change: "policy",
-        retained: true,
+        subject_mandate: c.to,
+        change: c.notes[0]?.startsWith("metrics fell") ? "narrowed" : "widened",
+        cause: "progression",
         summary: `mandate progression for ${c.agent}: ${c.from} -> ${c.to}: ${c.notes.join(" ")}`,
       });
       d.story(`Mandate for ${c.agent} now ${c.to} (profile ${formatProfile(report.profile)}): ${c.notes.join(" ")}`, {
@@ -126,7 +126,7 @@ export class OperatorAgent {
     const bounded = Math.sign(step) * Math.min(Math.abs(step), max);
     let to = usd(Math.round((from.amount * (1 + bounded)) / 100));
     // Don't set a price that billing can't collect without a human: stay at or under its approval band.
-    const ceiling = d.mandates.get("billing").scopes.find((s) => s.action === "service.deliver" && s.domain === "finance")?.require_approval_over;
+    const ceiling = d.mandates.get("billing").scopes.find((s) => s.action === "money.collect" && s.domain === "finance")?.require_approval_over;
     if (ceiling && to.amount > ceiling.amount) to = ceiling;
     if (to.amount === from.amount) return;
     const relative = to.amount / from.amount - 1;
@@ -292,21 +292,22 @@ export class OperatorAgent {
   installMonitorMandate(): void {
     const d = this.#desk;
     const parent = d.mandates.get("assessor");
-    const res = d.mandates.delegate(
-      {
-        zhc: "0.2",
-        id: "mandate:ratingdesk:monitor:v1",
-        issuer: "agent:assessor",
-        subject: "agent:monitor",
-        issued_at: d.clock.now(),
-        expires_at: parent.expires_at,
-        scopes: [{ action: "service.deliver", domain: "delivery", limits: { per_action: usd(300) } }],
-        escalation: parent.escalation,
-      },
-      "monitor",
-      "assessor",
-      d.clock.now(),
-    );
+    const child: Mandate = {
+      zhc: "0.2",
+      id: "mandate:ratingdesk:monitor:v1",
+      issuer: "agent:assessor",
+      subject: "agent:monitor",
+      issued_at: d.clock.now(),
+      expires_at: parent.expires_at,
+      scopes: [{ action: "service.deliver", domain: "delivery", limits: { per_action: usd(300) } }],
+      escalation: parent.escalation,
+      progression: [
+        { when: { metric: "level", op: ">=", value: 2 }, then: { action: "service.deliver", set: { require_approval_over: usd(300) } }, note: "At ZH2, monitoring reports (up to $300) release without review, as the assessor's do." },
+        tightenOnIntegrity("service.deliver"),
+      ],
+    };
+    // Starts at the assessor's current review band; widens with it, and tightens with it on integrity.
+    const res = d.mandates.delegate(clampToParent(child, parent), "monitor", "assessor", d.clock.now());
     if (!res.ok) throw new Error(`monitor mandate is not an attenuation of the assessor's: ${res.problems.join("; ")}`);
   }
 

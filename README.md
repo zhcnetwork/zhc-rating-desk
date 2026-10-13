@@ -218,13 +218,16 @@ seeded random stream and the agents' own rules.
 - **Different policy**: refund policy is in `src/config.ts`; approval bands and progression rules in `src/mandates.ts`; pricing behaviour in `src/agents/operator.ts`.
 - **A new scenario**: add beats in `sim/world.ts`. Keep them to desk methods (`submit`, `requestRefund`, `halt`, `recordIntervention`, rails' `setOutage`) so the evidence stays honest.
 
-### Things the protocol's v0.2 core left open, and how this repo handles them
+### Protocol gaps this repo found (fixed in the v0.2 core)
 
-- `evaluate()` returns `require_approval` for an over-tier decision before checking hard limits, so a human approval could push through a change beyond `max_relative_change` or a per-action cap. The governor re-checks without the tier and denies (`src/governor.ts`).
-- There is no mandate action for collecting revenue; billing's charges are governed as `service.deliver` in the finance domain.
-- The manifest has no field for a validator's public key; it is published as `validator_keys`.
-- Customer evidence that fails a counterparty check is screened out before `evaluate()`, so a careful buyer isn't charged a `conduct.mandate_blocked` for each vendor it rejects.
-- Mandate progression is recorded as `process.changed` (`change: policy`, `initiated_by: human`, since the human wrote the rule). There is no dedicated event for mandate changes.
+Building the desk surfaced gaps in the first cut of the v0.2 core. All are now fixed upstream in `zhc-protocol`:
+
+- `evaluate()` now checks hard limits (`max_relative_change`, counterparty, caps) before approval bands, so a human approval can never push through something the mandate forbids. The governor's extra re-check in `src/governor.ts` is kept as defence in depth.
+- `money.collect` is the mandate action for collecting revenue; billing's charges use it.
+- Manifests carry `validator_keys`; the desk publishes its attestation key there.
+- Denials carry a reason code, and `counterparty` denials are screening outcomes, not conduct. The desk still screens vendors before calling `evaluate()`.
+- Mandate progression is recorded as `mandate.changed` (`cause: progression`).
+- Only measured profiles can be attested, a validator can't attest itself, and unverified evidence never scores as measured.
 
 ---
 

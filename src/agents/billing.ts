@@ -28,7 +28,7 @@ export class BillingAgent {
     const d = this.#desk;
     const out = d.governor.authorize(
       this.id,
-      { action: "service.deliver", domain: "finance", amount: eng.price, summary: `charge ${eng.customer.name} ${fmtMoney(eng.price)} for ${eng.id}` },
+      { action: "money.collect", domain: "finance", amount: eng.price, summary: `charge ${eng.customer.name} ${fmtMoney(eng.price)} for ${eng.id}` },
       { kind: "charge", payload: { engagement: eng.id } },
     );
     if (out.status === "denied") {
@@ -80,7 +80,7 @@ export class BillingAgent {
   async chargeSubscription(customer: { id: string; name: string; isZhc: boolean }, period: string): Promise<boolean> {
     const d = this.#desk;
     const price = d.prices.monitoring;
-    const out = d.governor.authorize(this.id, { action: "service.deliver", domain: "finance", amount: price, summary: `charge ${customer.name} ${fmtMoney(price)} for monitoring ${period}` });
+    const out = d.governor.authorize(this.id, { action: "money.collect", domain: "finance", amount: price, summary: `charge ${customer.name} ${fmtMoney(price)} for monitoring ${period}` });
     if (out.status !== "allowed") return false;
     try {
       const receipt = await this.#withFailover((rail) =>
