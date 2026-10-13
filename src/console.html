@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rating Desk Console</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a65; --line: #e2e0d8;
+    --accent: #2f5d50; --accent-soft: #dfeae5; --warn: #9a5b00; --warn-soft: #f6ead5;
+    --bad: #a1271b; --bad-soft: #f6dcd8; --good: #2f6b2f; --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #151614; --panel: #1e1f1c; --ink: #ecebe6; --muted: #9a9890; --line: #33342f;
+      --accent: #8cc4b0; --accent-soft: #233630; --warn: #e3b05c; --warn-soft: #3a2f1c; --bad: #f08a7c; --bad-soft: #3d2420; --good: #9ccf8f;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #151614; --panel: #1e1f1c; --ink: #ecebe6; --muted: #9a9890; --line: #33342f;
+    --accent: #8cc4b0; --accent-soft: #233630; --warn: #e3b05c; --warn-soft: #3a2f1c; --bad: #f08a7c; --bad-soft: #3d2420; --good: #9ccf8f;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 -apple-system, "Segoe UI", system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 24px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  header .sub { color: var(--muted); font-size: 13px; }
+  .pill { font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 99px; letter-spacing: .02em; }
+  .pill.run { background: var(--accent-soft); color: var(--accent); }
+  .pill.halt { background: var(--bad-soft); color: var(--bad); }
+  header .spacer { flex: 1; }
+  button.kill { background: var(--bad); color: #fff; border: 0; padding: 8px 14px; border-radius: 6px; font-weight: 600; cursor: pointer; }
+  button.kill:disabled { opacity: .45; cursor: default; }
+  main { max-width: 1180px; margin: 0 auto; padding: 20px 16px 60px; display: grid; gap: 16px; grid-template-columns: repeat(12, 1fr); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; grid-column: span 12; min-width: 0; }
+  section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
+  .hero .profile { font-family: var(--mono); font-size: clamp(20px, 3.4vw, 34px); font-weight: 600; letter-spacing: -.01em; overflow-wrap: anywhere; }
+  .hero .meta { color: var(--muted); margin-top: 6px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+  .chip { font-size: 12px; padding: 2px 8px; border-radius: 6px; background: var(--warn-soft); color: var(--warn); }
+  .radar { grid-column: span 5; }
+  .axes { grid-column: span 7; }
+  .integrity, .approvals { grid-column: span 6; }
+  @media (max-width: 860px) { .radar, .axes, .integrity, .approvals { grid-column: span 12; } }
+  svg text { fill: var(--muted); font-size: 11px; }
+  .axis { padding: 10px 0; border-top: 1px solid var(--line); }
+  .axis:first-of-type { border-top: 0; padding-top: 0; }
+  .axis .head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .axis .lvl { font-family: var(--mono); font-weight: 700; }
+  .axis .q { color: var(--muted); font-size: 13px; }
+  .axis ul { margin: 6px 0 0; padding: 0; list-style: none; font-size: 13px; }
+  .axis li { padding: 1px 0 1px 18px; text-indent: -18px; color: var(--muted); }
+  .axis li.pass::before { content: "✓ "; color: var(--good); }
+  .axis li.fail { color: var(--ink); }
+  .axis li.fail::before { content: "✗ "; color: var(--bad); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  td, th { text-align: left; padding: 5px 8px 5px 0; border-top: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; }
+  td.mono, .mono { font-family: var(--mono); font-size: 12px; }
+  .grade { font-family: var(--mono); font-size: 28px; font-weight: 700; }
+  .muted { color: var(--muted); }
+  .item { border-top: 1px solid var(--line); padding: 8px 0; font-size: 13px; }
+  .item:first-child { border-top: 0; }
+  .item code { background: var(--accent-soft); color: var(--accent); padding: 1px 6px; border-radius: 4px; font-size: 12px; }
+  .status-pending { color: var(--warn); font-weight: 600; }
+  .status-approved { color: var(--good); }
+  .status-denied, .status-expired { color: var(--bad); }
+  .scroll { overflow-x: auto; }
+  .row { display: flex; gap: 24px; flex-wrap: wrap; }
+  .kv { font-size: 13px; }
+  .kv b { font-family: var(--mono); font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="company">ZH Rating Desk</h1>
+  <span class="sub">board-of-one console</span>
+  <span id="status" class="pill run">RUNNING</span>
+  <span class="spacer"></span>
+  <span class="sub" id="updated"></span>
+  <button class="kill" id="kill" title="Stops every agent at its next action and records a kill_switch intervention">Kill switch</button>
+</header>
+<main>
+  <section class="hero">
+    <h2>Self-rating, computed from this desk's own evidence log</h2>
+    <div class="profile" id="profile">loading…</div>
+    <div class="meta" id="meta"></div>
+    <div class="chips" id="limited"></div>
+  </section>
+  <section class="radar">
+    <h2>Five axes (solid) vs. the next level's gates (dashed)</h2>
+    <svg id="radar" viewBox="0 0 320 300" width="100%" role="img" aria-label="Radar chart of the five autonomy axes"></svg>
+  </section>
+  <section class="axes">
+    <h2>What each axis has proven, and what blocks the next step</h2>
+    <div id="axes"></div>
+  </section>
+  <section class="integrity">
+    <h2>Integrity</h2>
+    <div class="row"><div class="grade" id="grade"></div><div id="gradeNotes" class="muted" style="flex:1;min-width:200px;font-size:13px"></div></div>
+    <table id="metrics"></table>
+  </section>
+  <section class="approvals">
+    <h2>Approval queue</h2>
+    <div id="approvals"></div>
+  </section>
+  <section>
+    <h2>Company</h2>
+    <div class="row" id="company-facts"></div>
+  </section>
+  <section>
+    <h2>Recent evidence events</h2>
+    <div class="scroll"><table id="events"></table></div>
+  </section>
+  <section>
+    <h2>Recent activity</h2>
+    <div id="story"></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const money = (m) => m ? "$" + (m.amount / 100).toLocaleString("en-US", { maximumFractionDigits: 2 }) : "";
+const AXES = ["O", "D", "F", "R", "N"];
+
+function radar(axes, gate) {
+  const cx = 160, cy = 150, R = 110;
+  const pt = (i, v) => { const a = -Math.PI / 2 + (i * 2 * Math.PI) / 5; return [cx + Math.cos(a) * R * v / 5, cy + Math.sin(a) * R * v / 5]; };
+  let s = "";
+  for (let r = 1; r <= 5; r++) s += `<polygon points="${AXES.map((_, i) => pt(i, r).join(",")).join(" ")}" fill="none" stroke="var(--line)" />`;
+  AXES.forEach((a, i) => {
+    const [x, y] = pt(i, 5); const [lx, ly] = pt(i, 5.9);
+    s += `<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="var(--line)" />`;
+    s += `<text x="${lx}" y="${ly + 4}" text-anchor="middle">${a}${axes[a]}</text>`;
+  });
+  if (gate) s += `<polygon points="${AXES.map((a, i) => pt(i, gate[a]).join(",")).join(" ")}" fill="none" stroke="var(--warn)" stroke-width="1.5" stroke-dasharray="4 3" />`;
+  s += `<polygon points="${AXES.map((a, i) => pt(i, axes[a]).join(",")).join(" ")}" fill="var(--accent)" fill-opacity=".22" stroke="var(--accent)" stroke-width="2" />`;
+  AXES.forEach((a, i) => { const [x, y] = pt(i, axes[a]); s += `<circle cx="${x}" cy="${y}" r="3" fill="var(--accent)" />`; });
+  $("radar").innerHTML = s;
+}
+
+function summary(e) {
+  switch (e.type) {
+    case "decision.made": return `${e.tier} decision by ${e.decided_by}${e.approval === "pre" ? " (pre-approved)" : ""}: ${e.summary ?? ""}`;
+    case "money.moved": return `${e.category} ${e.direction} ${money(e.money)} · ${e.authorized_by}${e.counterparty ? " · " + e.counterparty : ""}`;
+    case "task.completed": return `${e.domain} task · touch ${e.touch}${e.exception ? " · exception (" + e.exception_handled_by + ")" : ""}`;
+    case "conduct.mandate_blocked": return `BLOCKED ${e.action}: ${e.reason}`;
+    case "human.intervention": return `${e.kind}: ${e.reason ?? ""}`;
+    case "incident.resolved": return `${e.severity} incident resolved by ${e.resolved_by} in ${Math.round(e.duration_s / 60)} min`;
+    case "interaction": return `${e.channel} · AI disclosed: ${e.ai_disclosed}`;
+    case "network.transaction": return `${e.direction} ${money(e.money)} with ${e.counterparty}`;
+    case "network.contribution": return `${e.kind} for ${e.subject ?? ""}`;
+    case "network.collaboration": return `${e.contract} milestone ${e.milestones_completed} with ${e.counterparty}`;
+    case "process.changed": return `${e.change} (${e.initiated_by}, retained: ${e.retained}): ${e.summary ?? ""}`;
+    case "conduct.refund_request": return `refund request · eligible ${e.eligible} · honored ${e.honored}`;
+    default: return "";
+  }
+}
+
+async function load() {
+  let d;
+  try { d = await (await fetch("/v0.2/console")).json(); } catch { $("updated").textContent = "offline"; return; }
+  $("company").textContent = d.company;
+  $("status").textContent = d.halted ? "HALTED" : "RUNNING";
+  $("status").className = "pill " + (d.halted ? "halt" : "run");
+  $("kill").disabled = !!d.halted;
+  $("updated").textContent = "updated " + new Date().toLocaleTimeString();
+  $("profile").textContent = d.profile_string;
+  const w = d.profile.window;
+  $("meta").innerHTML = `${esc(d.level_name)} · ${esc(d.profile.assurance)} · ${w ? w.events + " events in the " + w.days + "-day window" : ""} · chain ${d.chain.ok ? "verified" : "<b style='color:var(--bad)'>BROKEN</b>"}${d.chain.head ? " · head <span class='mono'>" + esc(d.chain.head.slice(0, 16)) + "…</span>" : ""}${d.halted ? " · <b style='color:var(--bad)'>halted: " + esc(d.halted.reason) + "</b>" : ""}`;
+  $("limited").innerHTML = d.profile.level < 5 && (d.profile.limited_by ?? []).length
+    ? `<span class="muted" style="font-size:13px">Blocking ZH${d.next_level}:</span>` + d.profile.limited_by.map((a) => `<span class="chip">${a} ${esc(d.axes[a].name)}</span>`).join("")
+    : "";
+  radar(d.profile.axes, d.profile.level < 5 ? d.next_gate : null);
+  $("axes").innerHTML = AXES.map((a) => {
+    const x = d.axes[a];
+    return `<div class="axis"><div class="head"><span class="lvl">${a}${x.level}</span><b>${esc(x.name)}</b><span>${esc(x.level_name)}</span><span class="q">${esc(x.question)}</span></div>
+      <ul>${x.notes.map((n) => `<li class="${n.startsWith("✓") ? "pass" : "fail"}">${esc(n.slice(2))}</li>`).join("")}</ul></div>`;
+  }).join("");
+  $("grade").textContent = d.integrity.grade;
+  $("gradeNotes").innerHTML = `<b>${esc(d.integrity.name)}</b><br>` + d.integrity.notes.map(esc).join("<br>");
+  const m = d.integrity.metrics;
+  const pct = (x) => x === null ? "n/a" : Math.round(x * 100) + "%";
+  $("metrics").innerHTML = [
+    ["Actions / interactions", `${m.actions} / ${m.interactions}`],
+    ["Blocked attempts per 1k actions", m.blocked_per_1k_actions.toFixed(2)],
+    ["Complaints per 1k interactions", m.complaints_per_1k_interactions.toFixed(2)],
+    ["Refunds honored", pct(m.refund_honor_rate)],
+    ["AI disclosure", pct(m.disclosure_rate)],
+    ["Deception (major / minor) · breaches", `${m.deception_major} / ${m.deception_minor} · ${m.breaches}`],
+  ].map(([k, v]) => `<tr><th>${k}</th><td class="mono">${v}</td></tr>`).join("");
+  $("approvals").innerHTML = d.approvals.length ? d.approvals.map((a) => `<div class="item">
+      <span class="mono">${esc(a.id)}</span> · <span class="status-${a.status}">${esc(a.status)}</span> · ${esc(a.agent)} · ${esc(a.request.summary)}
+      <div class="muted">${esc(a.reason)}${a.recommendation ? " · agent recommends: " + esc(a.recommendation) : ""}</div>
+      ${a.status === "pending" ? `<div style="margin-top:4px"><code>pnpm approve ${esc(a.id)}</code> or <code>pnpm deny ${esc(a.id)}</code></div>` : ""}
+    </div>`).join("") : `<div class="muted">Nothing waiting for the human.</div>`;
+  $("company-facts").innerHTML = [
+    ["Agents", d.agents.join(", ")],
+    ["Prices", d.products.map((p) => `${p} ${money(d.prices[p])}`).join(" · ")],
+    ["Payment rails", d.rails.map((r) => `${r.id} ${r.up ? "up" : "DOWN"}`).join(" → ")],
+    ["Mandates", d.mandates.map((x) => x.id.replace("mandate:ratingdesk:", "")).join(", ")],
+  ].map(([k, v]) => `<div class="kv"><div class="muted">${k}</div><b>${esc(v)}</b></div>`).join("");
+  $("events").innerHTML = `<tr><th>id</th><th>time</th><th>type</th><th>agent</th><th>what</th></tr>` + d.events.map((e) =>
+    `<tr><td class="mono">${esc(e.id)}</td><td class="mono">${esc(e.ts.slice(5, 19).replace("T", " "))}</td><td class="mono">${esc(e.type)}</td><td>${esc(e.agent ?? "human")}</td><td>${esc(summary(e))}</td></tr>`).join("");
+  $("story").innerHTML = d.story.length ? d.story.map((s) => `<div class="item"><span class="mono muted">${esc(s.at.slice(5, 16).replace("T", " "))}</span> ${s.agent ? "<b>" + esc(s.agent) + "</b>: " : ""}${esc(s.text)}</div>`).join("") : `<div class="muted">No activity yet. Send a request to POST /v0.2/assessments.</div>`;
+}
+
+$("kill").addEventListener("click", async () => {
+  if (!confirm("Stop every agent now? This is recorded as a kill_switch intervention. Resume by deleting the HALT file in the data directory.")) return;
+  await fetch("/v0.2/halt", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ reason: "kill switch pressed on the console" }) });
+  load();
+});
+load();
+setInterval(load, 5000);
+</script>
+</body>
+</html>
