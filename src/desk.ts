@@ -288,8 +288,9 @@ export class Desk {
     if (this.agents.includes("monitor") && !this.mandates.has("monitor")) this.operator.installMonitorMandate();
   }
 
-  persist(): void {
-    if (!this.dataDir) return;
+  /** Save company state to the data dir, or to `dir` (the simulation uses this so `pnpm start` can resume its run). */
+  persist(dir = this.dataDir): void {
+    if (!dir) return;
     const state = {
       launched_at: this.launchedAt,
       agents: this.agents,
@@ -303,6 +304,6 @@ export class Desk {
       operator: this.operator.snapshot(),
       monitor: this.monitor.snapshot(),
     };
-    writeFileSync(join(this.dataDir, "state.json"), JSON.stringify(state, null, 2));
+    writeFileSync(join(dir, "state.json"), JSON.stringify(state, null, 2));
   }
 }

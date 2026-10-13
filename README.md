@@ -26,7 +26,7 @@ Requires Node ≥ 22.18 (it runs the TypeScript directly) and pnpm. The protocol
 ```bash
 pnpm install
 pnpm demo          # 90 simulated days -> out/ ; prints the day-by-day story
-pnpm test          # 11 tests, including "same seed, same evidence head"
+pnpm test          # 12 tests, including "same seed, same evidence head"
 ```
 
 To run the desk as a live service:
@@ -36,6 +36,14 @@ pnpm start                     # http://127.0.0.1:8787  (console at /)
 pnpm example                   # in a second terminal: one claimed + one measured request
 pnpm approvals                 # at launch every report waits for the human
 pnpm approve apr-0001          # ...or: pnpm deny apr-0001 "reason"
+```
+
+To pick up where the simulation left off, point the live service at its output. It resumes the same company,
+evidence log, mandates and (simulation-only) signing key, and scores the log at today's date. Launch-period
+evidence ages out of the 90-day window, so the live profile can be higher than the end-of-simulation one:
+
+```bash
+ZHC_DATA_DIR=out pnpm start
 ```
 
 Nothing is required in the environment. See `.env.example` for the optional settings (Claude narratives,

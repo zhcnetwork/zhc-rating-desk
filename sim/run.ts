@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fmtMoney, readEnv } from "../src/config.ts";
 import { AXIS_NAMES, formatProfile, LEVEL_NAMES, type Axis } from "../src/zhc.ts";
 import { runSimulation, type DaySummary } from "./world.ts";
+import { simulationKeys } from "../src/keys.ts";
 
 const env = readEnv();
 const OUT = process.env.ZHC_OUT_DIR || "out";
@@ -35,6 +36,10 @@ const write = (file: string, data: unknown) => writeFileSync(join(OUT, file), ty
 const { chain, ...report } = final;
 write("evidence.jsonl", desk.log.toJSONL());
 write("manifest.json", desk.manifest());
+// Let `ZHC_DATA_DIR=out pnpm start` resume this exact company live: its state, and the (simulation-only,
+// seed-derived) key its attestations were signed with, so they still verify against the manifest.
+desk.persist(OUT);
+write("issuer-key.pem", simulationKeys(env.seed).privateKey.export({ type: "pkcs8", format: "pem" }).toString());
 write("profile.json", report);
 write("timeline.json", result.timeline);
 write("mandates.json", { current: desk.mandates.all(), signoffs: desk.mandates.signoffs, changes: desk.mandates.changes });
