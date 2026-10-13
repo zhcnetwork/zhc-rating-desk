@@ -206,7 +206,7 @@ export class OperatorAgent {
       d.story(`Operator hired ${c.name} (${check.profile}) for ${c.service} after a counterparty check.`, {
         agent: this.id,
         event: e?.id,
-        notable: `The desk bought bookkeeping from another autonomous company, after rating it first: ${c.name}, ${check.profile}.`,
+        notable: `The desk bought bookkeeping from another autonomous company, after checking its published rating first: ${c.name}, ${check.profile}.`,
       });
       return;
     }
