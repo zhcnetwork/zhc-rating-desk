@@ -18,7 +18,9 @@ import { RailUnavailableError, type PaymentRail, type RailReceipt } from "./type
 
 export class X402TestnetRail implements PaymentRail {
   readonly id = "x402-testnet";
+  readonly kind = "x402-testnet" as const;
   readonly rail: Rail = "x402";
+  readonly supportsPayouts = false;
   readonly network: string;
 
   constructor(opts: { network: string }) {

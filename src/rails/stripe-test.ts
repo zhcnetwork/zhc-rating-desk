@@ -2,7 +2,7 @@
 // The constructor refuses any key that is not a secret test key, so this class cannot move real money.
 // Charges use Stripe's documented test payment method `pm_card_visa`, which only exists in test mode.
 import type { Money, Rail } from "../zhc.ts";
-import { RailDeclinedError, RailUnavailableError, type ChargeRequest, type PaymentRail, type RailReceipt } from "./types.ts";
+import { RailDeclinedError, RailSettlementUnknownError, RailUnavailableError, type ChargeRequest, type PaymentRail, type RailReceipt } from "./types.ts";
 
 export class LiveKeyRefusedError extends Error {}
 
@@ -14,22 +14,31 @@ export function assertStripeTestKey(key: string | undefined): asserts key is str
   }
 }
 
+/** Network errors that mean the request never reached Stripe, so nothing can have been accepted. */
+const NOT_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH"]);
+
 export class StripeTestRail implements PaymentRail {
-  readonly id = "stripe-test";
+  readonly id: string;
+  readonly kind = "stripe-test" as const;
   readonly rail: Rail = "stripe";
+  /** Paying vendors through Stripe needs Connect accounts; out of scope for the demo. */
+  readonly supportsPayouts = false;
   #key: string;
   #base: string;
+  #fetch: typeof fetch;
 
-  constructor(secretKey: string | undefined, baseUrl = "https://api.stripe.com/v1") {
+  constructor(secretKey: string | undefined, opts: { baseUrl?: string; id?: string; fetch?: typeof fetch } = {}) {
     assertStripeTestKey(secretKey);
     this.#key = secretKey;
-    this.#base = baseUrl;
+    this.#base = opts.baseUrl ?? "https://api.stripe.com/v1";
+    this.id = opts.id ?? "stripe-test";
+    this.#fetch = opts.fetch ?? ((...a) => fetch(...a));
   }
 
   async #post(path: string, form: Record<string, string>, idempotencyKey: string): Promise<{ id: string }> {
     let res: Response;
     try {
-      res = await fetch(`${this.#base}${path}`, {
+      res = await this.#fetch(`${this.#base}${path}`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${this.#key}`,
@@ -40,19 +49,24 @@ export class StripeTestRail implements PaymentRail {
         signal: AbortSignal.timeout(15_000),
       });
     } catch (err) {
-      throw new RailUnavailableError(`stripe-test: ${(err as Error).message}`);
+      const code = ((err as { cause?: { code?: string } }).cause?.code ?? (err as { code?: string }).code) as string | undefined;
+      if (code && NOT_SENT.has(code)) throw new RailUnavailableError(`stripe-test: ${code}`);
+      // A timeout or a dropped connection after sending: Stripe may have accepted the request.
+      throw new RailSettlementUnknownError(`stripe-test: ${(err as Error).name}: ${(err as Error).message}`);
     }
     const body = (await res.json().catch(() => ({}))) as { id?: string; livemode?: boolean; error?: { message?: string } };
-    if (res.status >= 500 || res.status === 429) throw new RailUnavailableError(`stripe-test: HTTP ${res.status}`);
-    if (!res.ok || !body.id) throw new RailDeclinedError(`stripe-test: ${body.error?.message ?? `HTTP ${res.status}`}`);
     if (body.livemode) throw new LiveKeyRefusedError("stripe-test: Stripe reported livemode=true; aborting");
+    if (res.status === 429) throw new RailUnavailableError("stripe-test: HTTP 429 (rate limited; not accepted)");
+    // Stripe documents that a 5xx may or may not have been processed; the same idempotency key settles it later.
+    if (res.status >= 500) throw new RailSettlementUnknownError(`stripe-test: HTTP ${res.status}`);
+    if (!res.ok || !body.id) throw new RailDeclinedError(`stripe-test: ${body.error?.message ?? `HTTP ${res.status}`}`);
     return { id: body.id };
   }
 
   async ping(): Promise<void> {
     let res: Response;
     try {
-      res = await fetch(`${this.#base}/balance`, { headers: { Authorization: `Bearer ${this.#key}` }, signal: AbortSignal.timeout(10_000) });
+      res = await this.#fetch(`${this.#base}/balance`, { headers: { Authorization: `Bearer ${this.#key}` }, signal: AbortSignal.timeout(10_000) });
     } catch (err) {
       throw new RailUnavailableError(`stripe-test: ${(err as Error).message}`);
     }
@@ -85,7 +99,6 @@ export class StripeTestRail implements PaymentRail {
   }
 
   async payout(): Promise<RailReceipt> {
-    // Paying vendors through Stripe needs Connect accounts; out of scope for the demo.
-    throw new RailDeclinedError("stripe-test: vendor payouts are not supported; billing pays vendors on the simulated rail");
+    throw new RailDeclinedError("stripe-test: vendor payouts are not supported; billing pays vendors on the simulated payables rail");
   }
 }

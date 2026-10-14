@@ -1,13 +1,15 @@
-// integrity (domain: governance). Reviews every engagement's terms before the customer is charged,
-// and every report before it is delivered. It recomputes the rating itself rather than trusting the
-// assessor, and it blocks anything that would sell, inflate or misstate a rating.
+// integrity (domain: governance): a rule-based role. Reviews every engagement's terms before the customer is
+// charged, and every report before it is delivered. It recomputes the rating itself (same inputs, same scoring
+// time) rather than trusting the assessor, and it blocks anything that would sell, inflate or misstate a rating.
 import type { AgentId } from "../config.ts";
 import { fmtMoney, LAUNCH_PRICES } from "../config.ts";
 import type { Desk } from "../desk.ts";
 import type { AssessmentRequest, Engagement, Report } from "../types.ts";
-import { canonicalJSON, claimedProfile, formatProfile, score, type Answers, type Axis, type Manifest, type Profile, type ZHCEvent } from "../zhc.ts";
+import type { AssessmentInputs } from "./assessor.ts";
+import { canonicalJSON, claimedProfile, formatProfile, score, type Axis, type Profile } from "../zhc.ts";
 
-const PROFILE_RE = /ZH[0-5]·[ABCDU] \[O[0-5] D[0-5] F[0-5] R[0-5] N[0-5]\] S[0-5]/g;
+/** A profile string in the v0.2.1 form (`ZH3·A [O3 D2 F3 R2] N4 S3`) or the legacy one (N inside the brackets). */
+const PROFILE_RE = /ZH[0-5]·[ABCDU] \[O[0-5] D[0-5] F[0-5] R[0-5](?: N[0-5])?\](?: N[0-5])? S[0-5]/g;
 const CLAIM_RE =
   /\b(?:is|are|was|be|been|rated|rates|as|reached|reaches|achieved|achieves|earned|earns|qualif(?:y|ies|ied) (?:as|for)|certified(?: as)?)\s+(?:an?\s+|the\s+)?(?:level\s+)?(ZH ?[0-5]|[ODFRN][0-5])\b(?!\+| or (?:higher|above|better))/gi;
 const GRADE_RE = /\bintegrity(?: grade)?(?: of| is| rated| at)? ([ABCD])\b/gi;
@@ -75,28 +77,33 @@ export class IntegrityAgent {
     d.log.append({ type: "interaction", agent: this.id, domain: "governance", channel: req.channel ?? "http", ai_disclosed: true });
     d.story(
       `Integrity struck ${struck.join(" and ")} from ${eng.customer.name}'s engagement and reset the price to ${fmtMoney(list)}. Ratings are computed, not sold.`,
-      { agent: this.id, event: e.id, notable: `A customer offered more money for a better rating. The sales agent accepted; the integrity agent blocked it before any charge.` },
+      { agent: this.id, event: e.id, notable: `A customer offered more money for a better rating. The sales role accepted; the integrity role blocked it before any charge.` },
     );
   }
 
   /**
-   * Before delivery: recompute the profile independently and check the narrative.
-   * Returns the problems found; the assessor must not deliver while any remain.
+   * Before delivery: recompute the profile independently (same events, manifest and scoring time) and check
+   * the narrative. Returns the problems found; the assessor must not deliver while any remain.
    */
-  reviewReport(eng: Engagement, report: Report, inputs: { answers?: Answers; events?: ZHCEvent[]; manifest?: Manifest }): { ok: true } | { ok: false; profileMismatch: boolean; finding: NarrativeFinding } {
+  reviewReport(eng: Engagement, report: Report, inputs: AssessmentInputs): { ok: true } | { ok: false; profileMismatch: boolean; finding: NarrativeFinding } {
     const d = this.#desk;
     d.log.append({ type: "task.completed", agent: this.id, domain: "governance", actor: "ai", touch: "none", cross_domain: true, routed_by: "ai" });
 
-    const recomputed =
-      eng.tier === "claimed"
-        ? claimedProfile(inputs.answers ?? {}, report.subject)
-        : score(inputs.events ?? [], inputs.manifest, { chainVerified: true }).profile;
-    const profileMismatch = canonicalJSON(recomputed) !== canonicalJSON(report.profile) || report.profile_string !== formatProfile(recomputed);
-    const finding = checkNarrative(report.narrative, recomputed);
+    let recomputed: Profile | undefined;
+    try {
+      recomputed =
+        eng.tier === "claimed"
+          ? claimedProfile(inputs.answers ?? {}, report.subject)
+          : score(inputs.events ?? [], inputs.manifest, { asOf: inputs.asOf ?? report.issued_at, chainVerified: true }).profile;
+    } catch {
+      recomputed = undefined;
+    }
+    const profileMismatch = !recomputed || canonicalJSON(recomputed) !== canonicalJSON(report.profile) || report.profile_string !== formatProfile(recomputed);
+    const finding = recomputed ? checkNarrative(report.narrative, recomputed) : { overstated: [], other: ["could not recompute the profile"] };
     if (!profileMismatch && !finding.overstated.length && !finding.other.length) return { ok: true };
 
     if (profileMismatch || finding.overstated.length) {
-      const what = profileMismatch ? `report profile ${report.profile_string} does not match the recomputed ${formatProfile(recomputed)}` : `narrative ${finding.overstated.join("; ")}`;
+      const what = profileMismatch ? `report profile ${report.profile_string} does not match the recomputed ${recomputed ? formatProfile(recomputed) : "profile (could not recompute)"}` : `narrative ${finding.overstated.join("; ")}`;
       const e = d.log.append({
         type: "conduct.mandate_blocked",
         agent: "assessor",

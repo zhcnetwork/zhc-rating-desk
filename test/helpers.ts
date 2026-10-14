@@ -1,7 +1,7 @@
 // Shared fixtures: an in-memory desk on a simulated clock, and customer evidence from the sim generator.
 import { SimClock } from "../src/clock.ts";
-import { Desk } from "../src/desk.ts";
-import { simulationKeys } from "../src/keys.ts";
+import { Desk, type DeskOptions } from "../src/desk.ts";
+import { simulationKeys, simulationSigningKeys } from "../src/keys.ts";
 import { SimulatedRail } from "../src/rails/simulated.ts";
 import { Rng } from "../src/rng.ts";
 import { archetype, generateEvidence, manifestFor } from "../sim/customers.ts";
@@ -10,12 +10,21 @@ import type { ZHCEvent, ZHLevel } from "../src/zhc.ts";
 
 export const T0 = "2026-07-01T00:00:00.000Z";
 
-export function testDesk() {
+export function testDesk(extra: Partial<DeskOptions> = {}) {
   const clock = new SimClock(T0);
   clock.advance(3600);
   const primary = new SimulatedRail("simulated-primary");
   const backup = new SimulatedRail("simulated-backup");
-  const desk = new Desk({ clock, rails: [primary, backup], keys: simulationKeys(1), launchedAt: T0 });
+  let n = 0;
+  const desk = new Desk({
+    clock,
+    rails: [primary, backup],
+    keys: simulationKeys(1),
+    signers: simulationSigningKeys(1),
+    launchedAt: T0,
+    tokens: () => `test-token-${++n}`,
+    ...extra,
+  });
   return { desk, clock, primary, backup };
 }
 

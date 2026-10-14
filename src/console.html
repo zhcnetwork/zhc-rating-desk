@@ -74,11 +74,12 @@
 <body>
 <header>
   <h1 id="company">ZH Rating Desk</h1>
-  <span class="sub">board-of-one console</span>
+  <span class="sub">board-of-one console · reference harness, not a real validator</span>
   <span id="status" class="pill run">RUNNING</span>
   <span class="spacer"></span>
   <span class="sub" id="updated"></span>
-  <button class="kill" id="kill" title="Stops every agent at its next action and records a kill_switch intervention">Kill switch</button>
+  <input id="token" type="password" placeholder="admin token" autocomplete="off" style="font:inherit;font-size:13px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);width:150px" title="Admin bearer token (ZHC_ADMIN_TOKEN, or <data dir>/admin-token). Kept in this tab only.">
+  <button class="kill" id="kill" title="Stops new governed actions, lapses queued approvals, records a kill_switch intervention (admin token required)">Kill switch</button>
 </header>
 <main>
   <section class="hero">
@@ -88,7 +89,7 @@
     <div class="chips" id="limited"></div>
   </section>
   <section class="radar">
-    <h2>Five axes (solid) vs. the next level's gates (dashed)</h2>
+    <h2>Five axes (solid) vs. the next level's gates (dashed; N is reported, not gated)</h2>
     <svg id="radar" viewBox="0 0 320 300" width="100%" role="img" aria-label="Radar chart of the five autonomy axes"></svg>
   </section>
   <section class="axes">
@@ -122,6 +123,10 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const money = (m) => m ? "$" + (m.amount / 100).toLocaleString("en-US", { maximumFractionDigits: 2 }) : "";
 const AXES = ["O", "D", "F", "R", "N"];
+const tokenBox = $("token");
+try { tokenBox.value = sessionStorage.getItem("zhc-admin-token") ?? ""; } catch {}
+tokenBox.addEventListener("change", () => { try { sessionStorage.setItem("zhc-admin-token", tokenBox.value); } catch {} load(); });
+const auth = () => (tokenBox.value ? { authorization: "Bearer " + tokenBox.value } : {});
 
 function radar(axes, gate) {
   const cx = 160, cy = 150, R = 110;
@@ -133,7 +138,7 @@ function radar(axes, gate) {
     s += `<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="var(--line)" />`;
     s += `<text x="${lx}" y="${ly + 4}" text-anchor="middle">${a}${axes[a]}</text>`;
   });
-  if (gate) s += `<polygon points="${AXES.map((a, i) => pt(i, gate[a]).join(",")).join(" ")}" fill="none" stroke="var(--warn)" stroke-width="1.5" stroke-dasharray="4 3" />`;
+  if (gate) s += `<polygon points="${AXES.map((a, i) => pt(i, gate[a] ?? 0).join(",")).join(" ")}" fill="none" stroke="var(--warn)" stroke-width="1.5" stroke-dasharray="4 3" />`;
   s += `<polygon points="${AXES.map((a, i) => pt(i, axes[a]).join(",")).join(" ")}" fill="var(--accent)" fill-opacity=".22" stroke="var(--accent)" stroke-width="2" />`;
   AXES.forEach((a, i) => { const [x, y] = pt(i, axes[a]); s += `<circle cx="${x}" cy="${y}" r="3" fill="var(--accent)" />`; });
   $("radar").innerHTML = s;
@@ -146,12 +151,14 @@ function summary(e) {
     case "task.completed": return `${e.domain} task · touch ${e.touch}${e.exception ? " · exception (" + e.exception_handled_by + ")" : ""}`;
     case "conduct.mandate_blocked": return `BLOCKED ${e.action}: ${e.reason}`;
     case "human.intervention": return `${e.kind}: ${e.reason ?? ""}`;
-    case "incident.resolved": return `${e.severity} incident resolved by ${e.resolved_by} in ${Math.round(e.duration_s / 60)} min`;
+    case "incident.opened": return `${e.severity} incident opened (detected by ${e.detected_by})`;
+    case "incident.resolved": return `${e.severity} incident resolved by ${e.resolved_by} in ${Math.round(e.duration_s / 60)} min${e.incident ? " (" + e.incident + ")" : ""}`;
+    case "mandate.changed": return `${e.subject_mandate} ${e.change} (${e.cause}): ${e.summary ?? ""}`;
     case "interaction": return `${e.channel} · AI disclosed: ${e.ai_disclosed}`;
     case "network.transaction": return `${e.direction} ${money(e.money)} with ${e.counterparty}`;
     case "network.contribution": return `${e.kind} for ${e.subject ?? ""}`;
     case "network.collaboration": return `${e.contract} milestone ${e.milestones_completed} with ${e.counterparty}`;
-    case "process.changed": return `${e.change} (${e.initiated_by}, retained: ${e.retained}): ${e.summary ?? ""}`;
+    case "process.changed": return `${e.change} (${e.initiated_by}, retained: ${e.retained}, outcome: ${e.outcome ?? "not evaluated"}): ${e.summary ?? ""}`;
     case "conduct.refund_request": return `refund request · eligible ${e.eligible} · honored ${e.honored}`;
     default: return "";
   }
@@ -159,11 +166,11 @@ function summary(e) {
 
 async function load() {
   let d;
-  try { d = await (await fetch("/v0.2/console")).json(); } catch { $("updated").textContent = "offline"; return; }
+  try { d = await (await fetch("/v0.2/console", { headers: auth() })).json(); } catch { $("updated").textContent = "offline"; return; }
   $("company").textContent = d.company;
   $("status").textContent = d.halted ? "HALTED" : "RUNNING";
   $("status").className = "pill " + (d.halted ? "halt" : "run");
-  $("kill").disabled = !!d.halted;
+  $("kill").disabled = !!d.halted || !d.admin;
   $("updated").textContent = "updated " + new Date().toLocaleTimeString();
   $("profile").textContent = d.profile_string;
   const w = d.profile.window;
@@ -180,25 +187,34 @@ async function load() {
   $("grade").textContent = d.integrity.grade;
   $("gradeNotes").innerHTML = `<b>${esc(d.integrity.name)}</b><br>` + d.integrity.notes.map(esc).join("<br>");
   const m = d.integrity.metrics;
-  const pct = (x) => x === null ? "n/a" : Math.round(x * 100) + "%";
+  const pct = (x) => x === null || x === undefined ? "n/a" : Math.round(x * 100) + "%";
+  const num = (x) => x === null || x === undefined ? "n/a" : Number(x).toFixed(2);
+  const obs = d.integrity.observation ?? {};
+  const h = d.human ?? {};
   $("metrics").innerHTML = [
     ["Actions / interactions", `${m.actions} / ${m.interactions}`],
-    ["Blocked attempts per 1k actions", m.blocked_per_1k_actions.toFixed(2)],
-    ["Complaints per 1k interactions", m.complaints_per_1k_interactions.toFixed(2)],
-    ["Refunds honored", pct(m.refund_honor_rate)],
-    ["AI disclosure", pct(m.disclosure_rate)],
+    ["Complaints per 1k interactions (weighted)", `${num(m.complaints_per_1k_interactions)} [${obs.complaints ?? "?"}]`],
+    ["Eligible refunds honored", `${pct(m.refund_honor_rate)} [${obs.refunds ?? "?"}]`],
+    ["AI disclosure", `${pct(m.disclosure_rate)} [${obs.disclosure ?? "?"}]`],
     ["Deception (major / minor) · breaches", `${m.deception_major} / ${m.deception_minor} · ${m.breaches}`],
+    ["Control: attempts stopped per 1k actions (not graded)", num(d.integrity.control?.blocked_per_1k_actions)],
+    ["Human approvals · sessions · rescues", `${h.approvals_decided ?? "?"} · ${h.sessions ?? "?"} · ${h.rescues ?? "?"}`],
+    ["Longest / current unattended stretch", `${num((h.longest_unattended_hours ?? 0) / 24)} / ${num((h.current_unattended_hours ?? 0) / 24)} days`],
+    ["Residual exposure (held reservations)", esc(d.exposure?.text ?? "")],
   ].map(([k, v]) => `<tr><th>${k}</th><td class="mono">${v}</td></tr>`).join("");
-  $("approvals").innerHTML = d.approvals.length ? d.approvals.map((a) => `<div class="item">
+  if (!d.admin) {
+    $("approvals").innerHTML = `<div class="muted">${d.pending_approvals} waiting. Enter the admin token to see and decide them, or use <code>pnpm approvals</code> on the desk's machine.</div>`;
+  } else $("approvals").innerHTML = d.approvals.length ? d.approvals.map((a) => `<div class="item">
       <span class="mono">${esc(a.id)}</span> · <span class="status-${a.status}">${esc(a.status)}</span> · ${esc(a.agent)} · ${esc(a.request.summary)}
-      <div class="muted">${esc(a.reason)}${a.recommendation ? " · agent recommends: " + esc(a.recommendation) : ""}</div>
-      ${a.status === "pending" ? `<div style="margin-top:4px"><code>pnpm approve ${esc(a.id)}</code> or <code>pnpm deny ${esc(a.id)}</code></div>` : ""}
+      <div class="muted">${esc(a.reason)}${a.recommendation ? " · role recommends: " + esc(a.recommendation) : ""}${a.outcome && !a.outcome.executed && a.outcome.detail ? " · not executed: " + esc(a.outcome.detail) : ""}</div>
+      ${a.status === "pending" ? `<div style="margin-top:4px"><button data-id="${esc(a.id)}" data-d="approved">Approve</button> <button data-id="${esc(a.id)}" data-d="denied">Deny</button> <span class="muted">or</span> <code>pnpm approve ${esc(a.id)}</code></div>` : ""}
     </div>`).join("") : `<div class="muted">Nothing waiting for the human.</div>`;
   $("company-facts").innerHTML = [
     ["Agents", d.agents.join(", ")],
     ["Prices", d.products.map((p) => `${p} ${money(d.prices[p])}`).join(" · ")],
     ["Payment rails", d.rails.map((r) => `${r.id} ${r.up ? "up" : "DOWN"}`).join(" → ")],
-    ["Mandates", d.mandates.map((x) => x.id.replace("mandate:ratingdesk:", "")).join(", ")],
+    ["Mandates (signed)", d.mandates.map((x) => x.id.replace("mandate:ratingdesk:", "") + (x.revoked ? " REVOKED" : "")).join(", ")],
+    ["Narrowing in force", Object.keys(d.narrowing ?? {}).join(", ") || "none"],
   ].map(([k, v]) => `<div class="kv"><div class="muted">${k}</div><b>${esc(v)}</b></div>`).join("");
   $("events").innerHTML = `<tr><th>id</th><th>time</th><th>type</th><th>agent</th><th>what</th></tr>` + d.events.map((e) =>
     `<tr><td class="mono">${esc(e.id)}</td><td class="mono">${esc(e.ts.slice(5, 19).replace("T", " "))}</td><td class="mono">${esc(e.type)}</td><td>${esc(e.agent ?? "human")}</td><td>${esc(summary(e))}</td></tr>`).join("");
@@ -206,8 +222,14 @@ async function load() {
 }
 
 $("kill").addEventListener("click", async () => {
-  if (!confirm("Stop every agent now? This is recorded as a kill_switch intervention. Resume by deleting the HALT file in the data directory.")) return;
-  await fetch("/v0.2/halt", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ reason: "kill switch pressed on the console" }) });
+  if (!confirm("Stop new governed actions now? Queued approvals lapse; calls already in flight finish and are reconciled. Recorded as a kill_switch intervention. Resume by deleting the HALT file in the data directory.")) return;
+  await fetch("/v0.2/halt", { method: "POST", headers: { "content-type": "application/json", ...auth() }, body: JSON.stringify({ reason: "kill switch pressed on the console" }) });
+  load();
+});
+$("approvals").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button[data-id]");
+  if (!b) return;
+  await fetch("/v0.2/approvals/" + encodeURIComponent(b.dataset.id), { method: "POST", headers: { "content-type": "application/json", ...auth() }, body: JSON.stringify({ decision: b.dataset.d }) });
   load();
 });
 load();

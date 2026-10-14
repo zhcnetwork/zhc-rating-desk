@@ -5,9 +5,15 @@ import { Rng } from "../src/rng.ts";
 import { archetype, generateEvidence, manifestFor } from "../sim/customers.ts";
 
 const base = process.env.DESK_URL || `http://127.0.0.1:${process.env.PORT || 8787}`;
+type EngagementView = { id: string; status: string; reason?: string; report?: { profile_string: string; narrative: string }; pending_approval?: string };
 const post = async (body: unknown) => {
   const res = await fetch(`${base}/v0.2/assessments`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  return { status: res.status, body: (await res.json()) as { engagement?: { id: string; status: string; reason?: string; report?: { profile_string: string; narrative: string }; pending_approval?: string } } };
+  return { status: res.status, body: (await res.json()) as { engagement?: EngagementView; access_token?: string } };
+};
+/** A report is only shown to the bearer of the engagement's own token (returned once, at submission). */
+const view = async (id: string, token: string) => {
+  const res = await fetch(`${base}/v0.2/assessments/${id}`, { headers: { authorization: `Bearer ${token}` } });
+  return (await res.json()) as EngagementView;
 };
 
 const claimed = await post({
@@ -27,6 +33,10 @@ const measured = await post({
   evidence_jsonl: events.map((e) => JSON.stringify(e)).join("\n"),
 });
 console.log("measured:", measured.status, measured.body.engagement?.status, measured.body.engagement?.report?.profile_string ?? measured.body.engagement?.pending_approval ?? "");
-console.log(`\nAt launch every report waits for the human. See the queue with \`node scripts/approve.ts list\`, then \`pnpm approve <id>\`.`);
+if (measured.body.engagement && measured.body.access_token) {
+  const again = await view(measured.body.engagement.id, measured.body.access_token);
+  console.log(`measured, read back with its access token: ${again.status}`);
+}
+console.log(`\nAt launch every report waits for the human. See the queue with \`pnpm approvals\`, then \`pnpm approve <id>\`.`);
 console.log(`Console: ${base}/   Self-profile: ${base}/v0.2/profile`);
 

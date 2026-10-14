@@ -1,12 +1,15 @@
 // A deterministic in-memory rail. The default: no network, no keys, no money.
 import type { Money, Rail } from "../zhc.ts";
-import { RailUnavailableError, type ChargeRequest, type PaymentRail, type RailReceipt } from "./types.ts";
+import { RailSettlementUnknownError, RailUnavailableError, type ChargeRequest, type PaymentRail, type RailReceipt } from "./types.ts";
 
 export class SimulatedRail implements PaymentRail {
   readonly id: string;
+  readonly kind = "simulated" as const;
   readonly rail: Rail = "other";
+  readonly supportsPayouts = true;
   #seq = 0;
   #down = false;
+  #acceptThenTimeout = 0;
   #seen = new Map<string, RailReceipt>();
   readonly ledger: { kind: "charge" | "refund" | "payout"; id: string; amount: Money; counterparty: string }[] = [];
 
@@ -19,18 +22,31 @@ export class SimulatedRail implements PaymentRail {
     this.#down = down;
   }
 
+  /**
+   * Simulation hook: the next `n` requests are accepted and settled, but the caller sees a timeout. This is the
+   * case that must not be "failed over": the money already moved here.
+   */
+  acceptThenTimeout(n = 1): void {
+    this.#acceptThenTimeout = n;
+  }
+
   get down(): boolean {
     return this.#down;
   }
 
   #record(kind: "charge" | "refund" | "payout", key: string, amount: Money, counterparty: string): RailReceipt {
     if (this.#down) throw new RailUnavailableError(`${this.id}: unavailable`);
-    const prior = this.#seen.get(key);
-    if (prior) return prior; // idempotent, like a real processor
-    const id = `${this.id}:${kind}:${++this.#seq}`;
-    const receipt: RailReceipt = { id, rail: this.rail, railId: this.id };
-    this.#seen.set(key, receipt);
-    this.ledger.push({ kind, id, amount, counterparty });
+    let receipt = this.#seen.get(key); // idempotent, like a real processor
+    if (!receipt) {
+      const id = `${this.id}:${kind}:${++this.#seq}`;
+      receipt = { id, rail: this.rail, railId: this.id };
+      this.#seen.set(key, receipt);
+      this.ledger.push({ kind, id, amount, counterparty });
+    }
+    if (this.#acceptThenTimeout > 0) {
+      this.#acceptThenTimeout--;
+      throw new RailSettlementUnknownError(`${this.id}: timed out after the request was sent`);
+    }
     return receipt;
   }
 

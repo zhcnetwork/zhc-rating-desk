@@ -1,8 +1,8 @@
 {
   "name": "zhc-rating-desk",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
-  "description": "ZH Rating Desk: a reference zero-human company that rates autonomous companies on the ZH Maturity Model, runs on the ZHC Protocol v0.2, and rates itself with it.",
+  "description": "ZH Rating Desk: the ZHC Protocol's reference implementation and test harness. It exercises every protocol rule under adversarial scenarios, and rates itself with them. Not a real company or validator.",
   "type": "module",
   "license": "Apache-2.0",
   "engines": {

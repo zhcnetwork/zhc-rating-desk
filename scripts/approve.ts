@@ -1,9 +1,12 @@
-// The human's side of the approval queue.
+// The human's side of the approval queue, on the machine that runs the desk.
 //   pnpm approve <id> [note]     approve a queued action
 //   pnpm deny <id> [note]        deny it
-//   node scripts/approve.ts list show what is waiting
+//   pnpm approvals               show what is waiting
 // This only records the decision in data/approvals.json. The running desk picks it up within seconds,
-// acts on it, and writes the decision to the evidence log as decision.made (decided_by: human).
+// re-checks the request against the mandates in force at that moment (an approval never overrides a revocation,
+// a narrower version, a hard limit or a spent budget), acts on it, and writes the decision to the evidence log as
+// decision.made (decided_by: human, outcome). Approving a "mandate" item is the human signing a wider mandate.
+// The same decisions are available over HTTP with the admin token: POST /v0.2/approvals/<id>.
 import { join } from "node:path";
 import { ApprovalQueue } from "../src/approvals.ts";
 import { ACCOUNTABLE_HUMAN } from "../src/config.ts";
@@ -17,7 +20,7 @@ if (cmd === "list" || !cmd) {
   if (!pending.length) console.log("Nothing waiting for approval.");
   for (const a of pending) {
     console.log(`${a.id}  ${a.created_at}  ${a.agent}: ${a.request.summary}`);
-    console.log(`        why: ${a.reason}${a.recommendation ? `; agent recommends: ${a.recommendation}` : ""}`);
+    console.log(`        why: ${a.reason}${a.recommendation ? `; role recommends: ${a.recommendation}` : ""}`);
   }
 } else if ((cmd === "approve" || cmd === "deny") && id) {
   try {

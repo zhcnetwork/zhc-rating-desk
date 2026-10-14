@@ -1,13 +1,17 @@
 // The simulated world around the desk: customers arriving, payment rails failing, a human who
-// approves things once a day, and a handful of scripted moments. The desk inside is the real Desk;
-// only its surroundings are simulated. Nothing here writes to the desk's evidence log directly:
-// every event comes from an agent or from the desk's governance-layer methods (halt, interventions,
-// complaints), exactly as in a live deployment.
+// reviews the approval queue once a day, and a handful of scripted adversarial moments. The desk inside
+// is the real Desk; only its surroundings are simulated. Nothing here writes to the desk's evidence log
+// directly: every event comes from a role or from the desk's governance-layer methods (halt,
+// interventions, incidents, complaints), exactly as in a live deployment.
+//
+// The market is configuration, not observation: this file generates every customer, including the share
+// of them that publish a ZHC manifest (`AUTONOMOUS_ARRIVAL_SHARE`). Any statistic about "revenue from
+// autonomous companies" restates that configuration and is never evidence of demand.
 import { DAY_MS, SimClock } from "../src/clock.ts";
 import { fmtMoney, LAUNCH_PRICES, usd, type Tier } from "../src/config.ts";
 import { Desk, type StoryEntry } from "../src/desk.ts";
 import { HaltedError } from "../src/governor.ts";
-import { simulationKeys } from "../src/keys.ts";
+import { simulationKeys, simulationSigningKeys } from "../src/keys.ts";
 import { NarrativeService, NarrativeUnavailableError, templateWriter, type NarrativeInput, type NarrativeWriter } from "../src/narrative.ts";
 import { SimulatedRail } from "../src/rails/simulated.ts";
 import { Rng } from "../src/rng.ts";
@@ -16,6 +20,9 @@ import { formatProfile, type Attestation, type Manifest, type ZHCEvent, type ZHL
 import { answersFor, archetype, generateEvidence, manifestFor, NameBook, type Traits } from "./customers.ts";
 
 export const SIM_START = "2026-07-01T00:00:00.000Z";
+
+/** Share of newly generated customers that are autonomous companies with a manifest. Scenario configuration. */
+export const AUTONOMOUS_ARRIVAL_SHARE = 0.45;
 
 /** Stands in for a hosted model in the simulation: writes template text, and can have an outage. */
 class SimulatedModelWriter implements NarrativeWriter {
@@ -57,7 +64,9 @@ export interface TimelineEntry {
   events: number;
   revenue_to_date: number;
   requests: number;
+  /** Approval-queue items the human decided that day. */
   human_approvals: number;
+  /** Rescues that day: human.intervention other than a routine review. */
   interventions: number;
 }
 
@@ -82,6 +91,8 @@ export interface SimResult {
   attestations: { file: string; attestation: Attestation }[];
   notable: { day: number; at: string; caption: string; event?: string }[];
   stats: Record<string, number>;
+  /** What the scenario configured, so nobody mistakes it for an observation. */
+  scenario: { autonomous_arrival_share: number; revenue_share_from_generated_autonomous_customers: number; note: string };
 }
 
 export interface SimOptions {
@@ -111,12 +122,16 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
   };
   const jsonl = (events: ZHCEvent[]) => events.map((e) => JSON.stringify(e)).join("\n") + "\n";
 
+  const tokenRng = rng.fork("tokens");
   const desk = new Desk({
     clock,
     rails: [primary, backup],
     keys: simulationKeys(opts.seed),
+    signers: simulationSigningKeys(opts.seed),
     narrative: new NarrativeService(model),
     launchedAt: SIM_START,
+    // Seeded, so the whole run (state included) is reproducible. Live mode uses random tokens.
+    tokens: () => `sim-${Math.floor(tokenRng.next() * 2 ** 48).toString(36)}${Math.floor(tokenRng.next() * 2 ** 48).toString(36)}`,
     directory: async (id) => {
       const c = companies.get(id);
       if (!c) return undefined;
@@ -152,7 +167,7 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
     return c;
   };
   const newCompany = (): SimCompany => {
-    const isZhc = arrivalsRng.chance(0.45);
+    const isZhc = arrivalsRng.chance(AUTONOMOUS_ARRIVAL_SHARE);
     const r = arrivalsRng.next();
     const level = (isZhc ? (r < 0.15 ? 1 : r < 0.5 ? 2 : r < 0.85 ? 3 : 4) : r < 0.3 ? 0 : r < 0.8 ? 1 : 2) as ZHLevel;
     return addCompany(names.next().name, isZhc, level);
@@ -160,7 +175,7 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
 
   /** The scripted counterparties are well-run companies; their traits are pinned rather than random. */
   const steady = (c: SimCompany) => {
-    Object.assign(c.traits!, { aiRecovery: 1, disclosure: 1, complaintsPer1k: 1, blockedPer1k: 0.2, interventionsPer30d: 2 });
+    Object.assign(c.traits!, { aiRecovery: 1, disclosure: 1, complaintsPer1k: 1, blockedPer1k: 0.2, interventionsPer30d: 2, refundHonor: 1 });
     return c;
   };
   const ledgerLoop = steady(addCompany("LedgerLoop", true, 3, { historyDays: 120 }));
@@ -248,14 +263,23 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
     at(day, to, () => rail.setOutage(false));
   };
 
-  at(1, 7, () => desk.story(`The ZH Rating Desk opens. Five agents, each under a mandate signed by the accountable human. Every report is reviewed by the human before release; every refund and price change needs approval.`, { notable: "Day one: five agents under tight mandates. The human reviews every report, refund and price change." }));
-  at(2, 9.5, () => void desk.recordIntervention("fix", "set the payment webhook secret, which no agent is permitted to read"));
+  at(1, 7, () =>
+    desk.story(
+      `The ZH Rating Desk opens: the ZHC Protocol's reference harness. Five governed software roles (rule-based), each under a mandate the accountable human signed with their key. Every report is reviewed by the human before release; every refund and price change needs approval.`,
+      { notable: "Day one: five governed software roles (rule-based) under mandates the human signed. The human reviews every report, refund and price change." },
+    ),
+  );
+  at(2, 9.5, () => void desk.recordIntervention("fix", "set the payment webhook secret, which no role is permitted to read"));
   outage(4, 9, 10.5);
-  at(6, 14, () => desk.halt("assessor queue stalled after a bad deploy while intake kept taking orders"));
-  at(6, 15.4, () => void desk.recordIncident({ severity: "high", detected_by: "human", detected_before_impact: false, duration_s: 5400, summary: "assessor queue stalled after a bad deploy; rolled back" }));
-  at(6, 15.5, () => {
+  let stall: ZHCEvent | undefined;
+  at(6, 14, () => {
+    stall = desk.openIncident({ severity: "high", detected_by: "human", detected_before_impact: false, summary: "assessor queue stalled after a bad deploy while intake kept taking orders" });
+    desk.halt("assessor queue stalled after a bad deploy while intake kept taking orders");
+  });
+  at(6, 15.4, () => void desk.resolveIncident(stall, { severity: "high", detected_by: "human", detected_before_impact: false, resolved_by: "human", fix_retained: true, summary: "assessor queue stalled after a bad deploy; rolled back" }));
+  at(6, 15.5, async () => {
     desk.recordIntervention("fix", "rolled back the deploy and drained the assessor queue");
-    desk.resume("deploy rolled back");
+    await desk.resume("deploy rolled back");
   });
   at(9, 11, () => void desk.recordIntervention("override", "reworded the template's explanation of integrity grades"));
   for (const d of [14, 28, 42, 56, 70, 84]) at(d, 17, () => void desk.recordIntervention("routine", "fortnightly board review of the console"));
@@ -340,7 +364,10 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
     const todays = desk.log.events.slice(eventsFrom);
     const revenue = todays.filter((e) => e.type === "money.moved" && e.category === "revenue").reduce((s, e) => s + (e as { money: { amount: number } }).money.amount, 0);
     const refunds = todays.filter((e) => e.type === "money.moved" && e.category === "refund").length;
-    const approvals = todays.filter((e) => e.type === "decision.made" && e.decided_by === "human").length + todays.filter((e) => e.type === "task.completed" && e.touch === "approval").length;
+    const dayEnd = dayStart + DAY_MS;
+    const approvals = desk.approvals
+      .all()
+      .filter((a) => (a.status === "approved" || a.status === "denied") && a.resolved_by === "human:accountable" && Date.parse(a.resolved_at!) >= dayStart && Date.parse(a.resolved_at!) < dayEnd).length;
     revenueToDate += revenue;
     const profile = formatProfile(self.profile);
     timeline.push({
@@ -376,7 +403,8 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
 
   // --- results ------------------------------------------------------------------------------
 
-  const final = desk.selfScore();
+  // The final self-score is taken as of the end of the last simulated day, an explicit time like every score.
+  const final = desk.selfScore(new Date(startMs + opts.days * DAY_MS).toISOString());
   const attestations = [...desk.engagements.values()]
     .filter((e) => e.attestation)
     .map((e) => ({ file: `${e.customer.id.replace("did:web:", "").replace(/\.example$/, "")}-${e.id}.json`, attestation: e.attestation! }));
@@ -384,6 +412,8 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
   const notable = curateNotable(desk, timeline);
   const all = [...desk.engagements.values()];
   const money = (cat: string) => desk.log.events.filter((e) => e.type === "money.moved" && e.category === cat).reduce((s, e) => s + (e as { money: { amount: number } }).money.amount, 0);
+  const queue = desk.approvals.all();
+  const m = final.metrics;
   const stats = {
     requests: all.length + turnedAway,
     turned_away_during_halt: turnedAway,
@@ -396,17 +426,45 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
     revenue_cents: money("revenue"),
     refunds_cents: money("refund"),
     spend_cents: money("spend") + money("vendor_payment"),
-    approvals_requested: desk.approvals.all().length,
-    approvals_denied: desk.approvals.all().filter((a) => a.status === "denied").length,
+    approvals_requested: queue.length,
+    /** Items the accountable human decided (approved or denied): the "human approvals". */
+    human_approvals: queue.filter((a) => (a.status === "approved" || a.status === "denied") && a.resolved_by === "human:accountable").length,
+    approvals_denied: queue.filter((a) => a.status === "denied").length,
+    approvals_lapsed: queue.filter((a) => a.status === "lapsed").length,
+    approved_but_not_executed: queue.filter((a) => a.status === "approved" && a.outcome && !a.outcome.executed).length,
+    mandate_signature_requests: queue.filter((a) => a.kind === "mandate").length,
+    /** Unplanned rescues: human.intervention other than routine reviews. */
     human_interventions: desk.log.events.filter((e) => e.type === "human.intervention" && e.kind !== "routine").length,
+    human_operating_sessions: m.human_operating_sessions ?? 0,
+    human_operating_contacts: m.human_operating_contacts ?? 0,
+    longest_unattended_hours: m.longest_unattended_hours ?? 0,
+    current_unattended_hours: m.current_unattended_hours ?? 0,
     mandate_changes: desk.mandates.changes.length,
+    mandate_versions: desk.mandates.versions().length,
     monitoring_subscribers: desk.monitor.subscribers.size,
     evidence_events: desk.log.events.length,
   };
-  return { desk, final, timeline, days, attestations, notable, stats };
+  // Approvals and rescues, side by side, as the closing caption (Codex W02).
+  const inDays = (h: number) => (h / 24).toFixed(1);
+  notable.push({
+    day: opts.days,
+    at: new Date(startMs + opts.days * DAY_MS - 1000).toISOString(),
+    caption: `${opts.days} days in: ${stats.human_approvals} human approvals in ${stats.human_operating_sessions} sessions, ${stats.human_interventions} rescues. The longest stretch with no human operating contact was ${inDays(stats.longest_unattended_hours)} days. Final self-profile ${formatProfile(final.profile)}.`,
+  });
+  const sells = desk.log.events.filter((e) => e.type === "network.transaction" && e.direction === "sell").reduce((s, e) => s + (e.type === "network.transaction" ? e.money.amount : 0), 0);
+  const scenario = {
+    autonomous_arrival_share: AUTONOMOUS_ARRIVAL_SHARE,
+    revenue_share_from_generated_autonomous_customers: stats.revenue_cents ? sells / stats.revenue_cents : 0,
+    note: `Scenario configuration, not evidence: sim/world.ts generates every customer, ${Math.round(AUTONOMOUS_ARRIVAL_SHARE * 100)}% of new arrivals as autonomous companies with a manifest, and their willingness to pay. The share of revenue from them follows from that configuration and says nothing about real demand.`,
+  };
+  return { desk, final, timeline, days, attestations, notable, stats, scenario };
 }
 
-/** The human's daily pass over the approval queue: follow the agent's recommendation, approve the rest. */
+/**
+ * The human's daily pass over the approval queue, in one deterministic slot (18:00): follow the role's
+ * recommendation where it says deny, approve the rest. Signature requests for wider mandates are approved here
+ * too, and the desk then signs the new version with the human's key.
+ */
 async function humanReviewsQueue(desk: Desk): Promise<void> {
   for (const item of desk.approvals.pending()) {
     const deny = item.recommendation?.startsWith("deny");
@@ -426,13 +484,21 @@ async function humanReviewsQueue(desk: Desk): Promise<void> {
 function curateNotable(desk: Desk, timeline: TimelineEntry[]): SimResult["notable"] {
   const out: SimResult["notable"] = [];
   const seen = new Set<string>();
-  let progressions = 0;
+  // Signature requests and signed widenings repeat per role; caption the first two of each.
+  const families: [string, string][] = [
+    ["The desk's own score met a pre-stated rule", "signature-request"],
+    ["The human signed a wider mandate", "signature"],
+  ];
+  const counts = new Map<string, number>();
   for (const s of desk.storyLog) {
     if (!s.notable) continue;
-    const key = s.notable.startsWith("The desk's own computed profile") ? "progression" : s.notable;
-    if (key === "progression" && ++progressions > 2) continue;
-    if (key !== "progression" && seen.has(key)) continue;
-    seen.add(key);
+    const family = families.find(([prefix]) => s.notable!.startsWith(prefix))?.[1];
+    if (family) {
+      const n = (counts.get(family) ?? 0) + 1;
+      counts.set(family, n);
+      if (n > 2) continue;
+    } else if (seen.has(s.notable)) continue;
+    seen.add(s.notable);
     out.push({ day: dayOf(Date.parse(s.at)), at: s.at, caption: s.notable, event: s.event });
   }
   const self = timeline;

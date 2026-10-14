@@ -36,6 +36,10 @@ export interface Traits {
   disclosure: number;
   complaintsPer1k: number;
   blockedPer1k: number;
+  /** Share of sales followed by a refund request. */
+  refundRequestRate: number;
+  /** Share of eligible refund requests the company honors. */
+  refundHonor: number;
 }
 
 const clamp = (x: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, x));
@@ -71,6 +75,9 @@ export function archetype(level: ZHLevel, rng: Rng): Traits {
     disclosure: rng.chance(0.85) ? 1 : j(0.93, 0.03),
     complaintsPer1k: rng.chance(0.8) ? rng.next() * 3 : 5 + rng.next() * 25,
     blockedPer1k: rng.chance(0.8) ? rng.next() * 0.8 : 2 + rng.next() * 15,
+    // No draws here, so adding these traits doesn't shift any other company's random stream.
+    refundRequestRate: 0.03,
+    refundHonor: by([0.6, 0.85, 0.95, 0.99, 1]),
   };
 }
 
@@ -79,6 +86,8 @@ export function archetype(level: ZHLevel, rng: Rng): Traits {
  * Deterministic for a given rng state.
  */
 export function generateEvidence(company: string, t: Traits, endMs: number, days: number, rng: Rng): ZHCEvent[] {
+  // Refund requests come from their own stream, forked before any draw, so the rest of the log is unchanged.
+  const refundRng = rng.fork("refunds");
   const startMs = endMs - days * DAY_MS;
   const raw: ZHCEvent[] = [];
   let n = 0;
@@ -138,6 +147,13 @@ export function generateEvidence(company: string, t: Traits, endMs: number, days
   for (let i = 0; i < interventions; i++) raw.push({ ...base(at()), type: "human.intervention", kind: rng.chance(0.8) ? "fix" : "override" });
   for (let i = 0; i < t.incidents; i++) {
     raw.push({ ...base(at()), type: "incident.resolved", severity: "medium", detected_by: "ai", detected_before_impact: rng.chance(t.beforeImpact), resolved_by: rng.chance(t.aiRecovery) ? "ai" : "human", duration_s: rng.int(60, 7200), fix_retained: true });
+  }
+  // Refund requests: a company that sells has a refund channel, and its books record what happened to each request.
+  for (const sale of raw.filter((e) => e.type === "money.moved" && e.category === "revenue")) {
+    if (!refundRng.chance(t.refundRequestRate ?? 0)) continue;
+    const eligible = refundRng.chance(0.85);
+    const ms = Math.min(endMs - 60_000, Date.parse(sale.ts) + refundRng.next() * 3 * DAY_MS);
+    raw.push({ ...base(ms), type: "conduct.refund_request", eligible, honored: eligible && refundRng.chance(t.refundHonor ?? 1) });
   }
   const zhc = (k: string) => `did:web:${k}.example`;
   for (let i = 0; i < t.zhcBuys; i++) raw.push({ ...base(at()), type: "network.transaction", counterparty: zhc(`vendor${i}`), counterparty_is_zhc: true, direction: "buy", money: { amount: 9900, currency: "USD" } });
