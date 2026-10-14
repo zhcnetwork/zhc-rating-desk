@@ -15,7 +15,7 @@ import { buildManifest, type DeskManifest } from "./manifest.ts";
 import { NarrativeService } from "./narrative.ts";
 import type { PaymentRail } from "./rails/types.ts";
 import type { AssessmentRequest, Engagement } from "./types.ts";
-import { isValidMoney, manifestKeyResolver, score, signMandate, type Actor, type Manifest, type Mandate, type Money, type ScoreReport, type ZHCEvent } from "./zhc.ts";
+import { isValidMoney, mandateKeyResolver, score, signMandate, type Actor, type Manifest, type Mandate, type Money, type ScoreReport, type ZHCEvent } from "./zhc.ts";
 import { BadRequestError, IntakeAgent } from "./agents/intake.ts";
 import { AssessorAgent } from "./agents/assessor.ts";
 import { BillingAgent } from "./agents/billing.ts";
@@ -123,7 +123,8 @@ export class Desk {
     this.log = new EvidenceLog({ company: DESK_ID, clock: this.clock, path: this.dataDir && join(this.dataDir, "evidence.jsonl") });
     this.keys = opts.keys;
     this.signers = opts.signers;
-    this.mandates = new MandateBook(() => manifestKeyResolver(this.manifest()));
+    // Mandates verify only against the manifest's mandate-signing keys, never its validator key.
+    this.mandates = new MandateBook(() => mandateKeyResolver(this.manifest()));
     this.approvals = new ApprovalQueue(this.dataDir && join(this.dataDir, "approvals.json"));
     this.rails = opts.rails;
     this.narrative = opts.narrative ?? new NarrativeService();

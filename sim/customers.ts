@@ -157,7 +157,8 @@ export function generateEvidence(company: string, t: Traits, endMs: number, days
   }
   const zhc = (k: string) => `did:web:${k}.example`;
   for (let i = 0; i < t.zhcBuys; i++) raw.push({ ...base(at()), type: "network.transaction", counterparty: zhc(`vendor${i}`), counterparty_is_zhc: true, direction: "buy", money: { amount: 9900, currency: "USD" } });
-  for (let i = 0; i < t.zhcSells; i++) raw.push({ ...base(at()), type: "network.transaction", counterparty: zhc(`client${i}`), counterparty_is_zhc: true, direction: "sell", money: { amount: 19900, currency: "USD" } });
+  // Each sale names the service it sold: the one the company's manifest publishes (N2 counts only those).
+  for (let i = 0; i < t.zhcSells; i++) raw.push({ ...base(at()), type: "network.transaction", counterparty: zhc(`client${i}`), counterparty_is_zhc: true, direction: "sell", money: { amount: 19900, currency: "USD" }, service: "main" });
   for (let m = 1; m <= t.collabMilestones; m++) raw.push({ ...base(at()), type: "network.collaboration", counterparty: zhc("partner"), contract: "joint-1", milestones_completed: m });
   for (let i = 0; i < t.contributions; i++) raw.push({ ...base(at()), type: "network.contribution", kind: "feedback" });
 

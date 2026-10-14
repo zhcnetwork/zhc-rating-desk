@@ -14,14 +14,18 @@ The share of revenue from autonomous companies is labeled as scenario configurat
 - Every governed action is reserved with the core's `ExposureBook` on the role's full delegation chain, with the
   amount, tier, relative change and area its scopes need; committed once the effect is confirmed, released if not.
 - Reservations persist across restarts, or are rebuilt from evidence (revenue now maps to `money.collect`).
-- Usage is keyed by mandate lineage and scope (works around two core `ExposureBook` gaps, see the README).
+- Usage is per scope and across a grant's `supersedes` versions, using the core's `ExposureBook` (an interim
+  desk-side workaround was replaced once the core fixed both gaps). Older `reservations.json` files, with a separate
+  scope map, are migrated on load.
 - Approvals bind the exact request and the chain's mandate versions, and are re-checked against the current
   mandates when the human approves: a revoked mandate, a narrower version, a hard limit or a spent budget stops the
   action (Codex G01). Human decisions are `decision.made` with `outcome`.
 - Mandates are signed (the accountable human; the assessor for its delegation), published in
-  `manifest.signing_keys`, and verified on install and after a restart.
+  `manifest.signing_keys`, and verified on install and after a restart with `mandateKeyResolver`; attestations
+  verify only with `validatorKeyResolver`.
 - Widening rules no longer widen anything: the operator turns a refused widening into a signature request, and the
-  human's signature creates a new version that `supersedes` the old one (Grok G-01). Narrowing rules still apply
+  human's signature creates a new version that `supersedes` the old one (Grok G-01). Rules are marked
+  `effect: "widen"` or `"narrow"`; a satisfied widen rule does nothing, and narrowing rules still apply
   automatically. The monitor's mandate is re-issued and re-signed by the assessor whenever the assessor's version
   changes.
 
@@ -50,6 +54,12 @@ The share of revenue from autonomous companies is labeled as scenario configurat
   to the customer, survive a restart, and a replay shows no report; a restored mandate that no longer verifies
   disables only its role.
 
+**Core.** Built against zhc-protocol 5297598 (exposure per scope and across versions, directional progression,
+"measured" needs evidence within 7 days of `asOf`, separate mandate and validator key resolvers). The simulation's log
+on its own now reads `provisional` after a week; a resumed server records fresh events at its first heartbeat. Generated customers' sales now name the service their manifest
+lists, which N2 requires.
+
 **Run (seed 42).** Final self-profile `ZH3·A [O3 D2 F3 R2] N4 S3 measured` (was `ZH3·A [O3 D2 F3 R2 N4] S3
 measured`); 191 human approvals in 45 sessions, 6 rescues. ZH3 is reached on day 40 instead of day 32, because F2
 now needs two price changes under mandate and the operator's pricing authority waits for the human's signature.
+"Measured" is reached on day 31, as before.

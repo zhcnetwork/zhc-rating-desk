@@ -6,7 +6,7 @@ import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runSimulation } from "../sim/world.ts";
-import { manifestKeyResolver, parseJSONL, score, verifyAttestation, verifyChain, verifyMandate, type Attestation, type Mandate, type ScoreReport } from "../src/zhc.ts";
+import { mandateKeyResolver, parseJSONL, score, validatorKeyResolver, verifyAttestation, verifyChain, verifyMandate, type Attestation, type Mandate, type ScoreReport } from "../src/zhc.ts";
 import type { DeskManifest } from "../src/manifest.ts";
 import { HARNESS_NOTICE } from "../src/config.ts";
 
@@ -35,8 +35,9 @@ test("pnpm demo: the published self-profile equals score() re-run from out/evide
   assert.equal(published.profile.method, "zhc-score/0.2.1");
   assert.equal(published.profile.assurance, "measured", "a validator must not attest itself; the self-score is at most measured");
 
-  // Every attestation verifies with the key resolved from the desk's manifest; none relies on an embedded key.
-  const resolveKey = manifestKeyResolver(manifest);
+  // Every attestation verifies with the validator key resolved from the desk's manifest; none relies on an
+  // embedded key, and a mandate-signing key never verifies an attestation.
+  const resolveKey = validatorKeyResolver(manifest);
   const files = readdirSync(join(out, "attestations"));
   assert.ok(files.length > 0);
   for (const f of files) {
@@ -49,10 +50,14 @@ test("pnpm demo: the published self-profile equals score() re-run from out/evide
     assert.equal(verifyAttestation(a, { resolveKey: () => undefined, now: a.payload.issued_at }).ok, false, "no trusted key, no verification");
   }
 
-  // Every mandate version verifies against the signing keys the manifest publishes.
+  // Every mandate version verifies against the mandate-signing keys the manifest publishes, and not against its
+  // validator key.
   const mandates = JSON.parse(readFileSync(join(out, "mandates.json"), "utf8")) as { versions: Mandate[] };
   assert.ok(mandates.versions.length > 5);
-  for (const m of mandates.versions) assert.deepEqual(verifyMandate(m, resolveKey), { ok: true }, m.id);
+  for (const m of mandates.versions) {
+    assert.deepEqual(verifyMandate(m, mandateKeyResolver(manifest)), { ok: true }, m.id);
+    assert.equal(verifyMandate(m, resolveKey).ok, false, `${m.id}: the validator key is not a mandate key`);
+  }
   assert.ok(mandates.versions.some((m) => m.supersedes), "widenings are new, signed versions");
 
   // Widenings came from the human's signature; the desk's own score only ever proposed them.

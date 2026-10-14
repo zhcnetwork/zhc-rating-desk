@@ -203,3 +203,32 @@ test("a restored mandate that no longer verifies disables only its role; the des
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("an older reservations.json, with a separate scope map, is migrated and still counts per scope", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "zhc-migrate-"));
+  try {
+    const first = liveDesk(dir).desk;
+    for (let i = 0; i < 7; i++) assert.ok(await first.billing.spend(usd(190), `hosting ${i}`, "infra")); // $1,330 of $1,500
+    // Rewrite the file in the 0.2.1-pre shape: { next, reservations (no scopes), scopes: id -> mandate -> scope }.
+    const path = join(dir, "reservations.json");
+    const saved = JSON.parse(readFileSync(path, "utf8")) as { next: number; reservations: { id: string; mandates: string[]; scopes?: string[] }[] };
+    const map: Record<string, Record<string, string>> = {};
+    for (const r of saved.reservations) {
+      if (!r.scopes) continue;
+      map[r.id] = Object.fromEntries(r.mandates.map((m, i) => [m, r.scopes![i]]));
+      delete r.scopes;
+    }
+    writeFileSync(path, JSON.stringify({ next: saved.next, reservations: saved.reservations, scopes: map }));
+
+    const { desk } = liveDesk(dir);
+    assert.equal(await desk.billing.spend(usd(190), "after the migration", "infra"), undefined, "the spend budget still counts the old spends");
+    assert.match(last(desk, "conduct.mandate_blocked")!.reason, /monthly limit reached/);
+    const sale = desk.governor.authorize("billing", { action: "money.collect", domain: "finance", amount: usd(1499), summary: "a sale" });
+    assert.equal(sale.status, "allowed", "and only against the spend scope: collections have their own budget");
+    const migrated = JSON.parse(readFileSync(path, "utf8")) as { reservations: { scopes?: string[] }[]; scopes?: unknown };
+    assert.equal(migrated.scopes, undefined);
+    assert.ok(migrated.reservations.every((r) => Array.isArray(r.scopes)), "rewritten with scopes inside each reservation");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -17,7 +17,7 @@ import { LiveKeyRefusedError, StripeTestRail } from "../src/rails/stripe-test.ts
 import { RailDeclinedError, RailSettlementUnknownError, RailUnavailableError, type ChargeRequest, type RailReceipt } from "../src/rails/types.ts";
 import { consoleData } from "../src/server.ts";
 import type { Engagement } from "../src/types.ts";
-import { canonicalJSON, issueAttestation, manifestKeyResolver, seal, signMandate, verifyAttestation, verifyMandate, type ZHCEvent } from "../src/zhc.ts";
+import { applyProgression, canonicalJSON, issueAttestation, mandateKeyResolver, seal, signMandate, validatorKeyResolver, verifyAttestation, verifyMandate, type ZHCEvent } from "../src/zhc.ts";
 import { count, customerEvidence, jsonl, last, measuredRequest, T0, testDesk } from "./helpers.ts";
 
 const approveAll = async (desk: Desk) => {
@@ -108,13 +108,17 @@ test("progression by signature: a met widening rule becomes a signature request;
   assert.equal(v2.supersedes, "mandate:ratingdesk:billing:v1");
   assert.equal(v2.parent, undefined, "a version link, not a delegation link");
   assert.equal(v2.signature?.kid, desk.signers.human.kid);
-  assert.deepEqual(verifyMandate(v2, manifestKeyResolver(desk.manifest())), { ok: true });
+  assert.deepEqual(verifyMandate(v2, mandateKeyResolver(desk.manifest())), { ok: true });
   const changed = last(desk, "mandate.changed")!;
   assert.deepEqual([changed.subject_mandate, changed.change, changed.cause], [v2.id, "widened", "issuer"]);
   const decision = desk.log.events.filter((e) => e.type === "decision.made" && e.decided_by === "human").at(-1);
   assert.ok(decision?.type === "decision.made" && decision.tier === "strategic" && decision.outcome === "approved");
-  assert.ok(!v2.progression!.some((r) => r.note?.startsWith("At ZH2")), "the rule it satisfied is dropped from the new version");
-  assert.ok(v2.progression!.some((r) => r.note?.startsWith("Integrity at B")), "the narrowing rule is kept");
+  // v2 keeps its rules. The ZH2 rule is now satisfied and does nothing; a widen rule never narrows a wider version.
+  assert.ok(v2.progression!.some((r) => r.note?.startsWith("At ZH2")));
+  const again = applyProgression(v2, { self: { level: 3, integrity: "A" } }, desk.clock.now());
+  assert.equal(again.refused.filter((r) => r.rule.note?.startsWith("At ZH2")).length, 0);
+  assert.deepEqual(again.mandate.scopes.find((s) => s.action === "money.refund")?.require_approval_over, usd(500), "not narrowed back by the ZH2 rule");
+  assert.ok(v2.progression!.some((r) => r.note?.startsWith("Integrity at B") && r.effect === "narrow"), "the narrowing rule is kept");
   assert.equal(refund().status, "allowed", "now within billing's own authority");
 
   // Narrowing still applies by itself, as an overlay on the signed version, recorded as cause: progression.
@@ -133,14 +137,14 @@ test("the monitor's mandate is delegated and signed by the assessor, follows the
   const m1 = desk.issueMonitorMandate()!;
   assert.deepEqual([m1.issuer, m1.parent, m1.signature?.kid], ["agent:assessor", "mandate:ratingdesk:assessor:v1", desk.signers.agents.assessor!.kid]);
   assert.deepEqual(m1.scopes[0].require_approval_over, usd(0), "clamped to the assessor's review-everything band");
-  assert.deepEqual(verifyMandate(m1, manifestKeyResolver(desk.manifest())), { ok: true });
+  assert.deepEqual(verifyMandate(m1, mandateKeyResolver(desk.manifest())), { ok: true });
 
   desk.operator.reviewMandates(scoreAt(desk, 2, "A"));
   await desk.decide(desk.approvals.pending().find((a) => (a.payload as { agent: string }).agent === "assessor")!.id, "approved");
   const m2 = desk.mandates.get("monitor");
   assert.deepEqual([m2.id, m2.supersedes, m2.parent], ["mandate:ratingdesk:monitor:v2", m1.id, "mandate:ratingdesk:assessor:v2"]);
   assert.equal(m2.scopes[0].require_approval_over, undefined, "its own $300 cap now sits under the assessor's $1,000 band");
-  assert.deepEqual(verifyMandate(m2, manifestKeyResolver(desk.manifest())), { ok: true });
+  assert.deepEqual(verifyMandate(m2, mandateKeyResolver(desk.manifest())), { ok: true });
   assert.deepEqual(desk.mandates.chain("monitor").map((m) => m.id), [m2.id, "mandate:ratingdesk:assessor:v2"]);
   const release = desk.governor.authorize("monitor", { action: "service.deliver", domain: "delivery", amount: usd(199), summary: "weekly update" });
   assert.equal(release.status, "allowed");
@@ -204,8 +208,9 @@ test("attestations carry the key id, the manifest hash and the independence stat
   assert.deepEqual([a.payload.independence?.common_control, a.payload.independence?.fee_depends_on_outcome], [false, false]);
   assert.match(a.payload.independence?.note ?? "", /Issuer-pays/);
   assert.equal(a.public_key, undefined, "no embedded key to be tempted by");
-  const resolveKey = manifestKeyResolver(desk.manifest());
+  const resolveKey = validatorKeyResolver(desk.manifest());
   assert.deepEqual(verifyAttestation(a, { resolveKey, now: clock.now() }), { ok: true });
+  assert.equal(verifyAttestation(a, { resolveKey: mandateKeyResolver(desk.manifest()), now: clock.now() }).ok, false, "a mandate key never verifies an attestation");
   // A forger signing with their own key in the desk's name fails against the published key.
   const forger = simulationKeys(999);
   const forged = issueAttestation({ issuer: desk.manifest().id, kid: desk.keys.kid, profile: eng.report!.profile, evidenceHead: eng.report!.evidence!.head, privateKey: forger.privateKey, publicKeyPem: forger.publicKeyPem, now: clock.now() });

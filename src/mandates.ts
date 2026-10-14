@@ -6,12 +6,14 @@
 //   that delegates (the assessor signs the monitor's). `parent` is only ever the delegation link.
 // - Every mandate is verified against the keys published in the manifest before it is installed. An unsigned
 //   or badly signed mandate, or a delegation that is not an attenuation of its parent, is refused.
-// - Progression rules are evaluated against the desk's own score. The core refuses any rule computed from the
-//   company's own figures that would widen authority; the operator turns each refusal into a proposal in the
-//   human's approval queue, and nothing widens until the human signs a new version.
-// - Rules that narrow authority (integrity at B or worse) still apply automatically, as an overlay on the
-//   installed version. An overlay needs no signature: it only removes authority, and anyone holding the signed
-//   mandate and the same figures can recompute it.
+// - Progression rules are evaluated against the desk's own score. Each rule says what it is for: `effect:
+//   "widen"` rules state what the human is prepared to sign; the core refuses them on the company's own figures,
+//   the operator turns each refusal into a proposal in the human's approval queue, and nothing widens until the
+//   human signs a new version. Once a version is at least that wide, a widen rule is satisfied and does nothing,
+//   so it can never undo a wider version the human signed.
+// - `effect: "narrow"` rules (integrity at B or worse) still apply automatically, as an overlay on the installed
+//   version. An overlay needs no signature: it only removes authority, and anyone holding the signed mandate and
+//   the same figures can recompute it.
 import { createHash } from "node:crypto";
 import { ACCOUNTABLE_HUMAN, fmtMoney, usd, type AgentId } from "./config.ts";
 import { DAY_MS } from "./clock.ts";
@@ -30,10 +32,14 @@ import {
 
 const ESCALATION = { to: ACCOUNTABLE_HUMAN, timeout_s: 86_400, on_timeout: "deny" as const };
 
-/** Re-tighten a scope whenever integrity falls to B or worse. A narrowing rule: it applies without a signature. */
-export const tightenOnIntegrity = (action: ProgressionRule["then"]["action"]): ProgressionRule => ({
+/**
+ * Re-tighten a scope whenever integrity falls to B or worse. A narrowing rule: it applies without a signature.
+ * A rule names its scope exactly, so an area-limited scope needs its area here.
+ */
+export const tightenOnIntegrity = (action: ProgressionRule["then"]["action"], domain?: string): ProgressionRule => ({
   when: { metric: "integrity", op: "<=", value: "B" },
-  then: { action, set: { require_approval_over: usd(0) } },
+  then: { action, domain, set: { require_approval_over: usd(0) } },
+  effect: "narrow",
   note: "Integrity at B or worse: every action of this kind goes back to human approval.",
 });
 
@@ -70,10 +76,10 @@ export function baseMandates(issuedAt: string): Record<Exclude<AgentId, "monitor
         { action: "attestation.issue", limits: { per_action: usd(3000) }, require_approval_over: usd(0) },
       ],
       [
-        { when: { metric: "level", op: ">=", value: 2 }, then: { action: "service.deliver", set: { require_approval_over: usd(1000) } }, note: "At ZH2, claimed and measured reports release without review; attested reports are still reviewed." },
-        { when: { metric: "level", op: ">=", value: 3 }, then: { action: "service.deliver", set: { require_approval_over: usd(3000) } }, note: "At ZH3, all reports release without review." },
-        { when: { metric: "level", op: ">=", value: 3 }, then: { action: "attestation.issue", set: { require_approval_over: usd(3000) } }, note: "At ZH3, attestations are signed without review." },
-        tightenOnIntegrity("service.deliver"),
+        { when: { metric: "level", op: ">=", value: 2 }, then: { action: "service.deliver", domain: "delivery", set: { require_approval_over: usd(1000) } }, effect: "widen", note: "At ZH2, claimed and measured reports release without review; attested reports are still reviewed." },
+        { when: { metric: "level", op: ">=", value: 3 }, then: { action: "service.deliver", domain: "delivery", set: { require_approval_over: usd(3000) } }, effect: "widen", note: "At ZH3, all reports release without review." },
+        { when: { metric: "level", op: ">=", value: 3 }, then: { action: "attestation.issue", set: { require_approval_over: usd(3000) } }, effect: "widen", note: "At ZH3, attestations are signed without review." },
+        tightenOnIntegrity("service.deliver", "delivery"),
         tightenOnIntegrity("attestation.issue"),
       ],
     ),
@@ -88,8 +94,8 @@ export function baseMandates(issuedAt: string): Record<Exclude<AgentId, "monitor
         { action: "money.vendor_payment", limits: { per_action: usd(300), per_month: usd(600) } },
       ],
       [
-        { when: { metric: "level", op: ">=", value: 2 }, then: { action: "money.refund", set: { require_approval_over: usd(500) } }, note: "At ZH2, refunds up to $500 no longer need approval." },
-        { when: { metric: "level", op: ">=", value: 3 }, then: { action: "money.refund", set: { require_approval_over: usd(1000) } }, note: "At ZH3, refunds up to $1,000 no longer need approval." },
+        { when: { metric: "level", op: ">=", value: 2 }, then: { action: "money.refund", set: { require_approval_over: usd(500) } }, effect: "widen", note: "At ZH2, refunds up to $500 no longer need approval." },
+        { when: { metric: "level", op: ">=", value: 3 }, then: { action: "money.refund", set: { require_approval_over: usd(1000) } }, effect: "widen", note: "At ZH3, refunds up to $1,000 no longer need approval." },
         tightenOnIntegrity("money.refund"),
       ],
     ),
@@ -105,7 +111,7 @@ export function baseMandates(issuedAt: string): Record<Exclude<AgentId, "monitor
         { action: "network.buy", limits: { per_action: usd(300) }, counterparty: { min_level: 2, min_integrity: "B", min_assurance: "measured" } },
         { action: "process.change", tier_max: "operational" },
       ],
-      [{ when: { metric: "level", op: ">=", value: 2 }, then: { action: "pricing.change", set: { tier_max: "operational" } }, note: "At ZH2, the operator changes prices (±20%) without approval." }],
+      [{ when: { metric: "level", op: ">=", value: 2 }, then: { action: "pricing.change", set: { tier_max: "operational" } }, effect: "widen", note: "At ZH2, the operator changes prices (±20%) without approval." }],
     ),
   };
 }
@@ -125,7 +131,7 @@ export function monitorTemplate(id: string, issuedAt: string, parent: Mandate): 
     expires_at: parent.expires_at,
     scopes: [{ action: "service.deliver", domain: "delivery", limits: { per_action: usd(300) } }],
     escalation: parent.escalation,
-    progression: [tightenOnIntegrity("service.deliver")],
+    progression: [tightenOnIntegrity("service.deliver", "delivery")],
   };
 }
 
@@ -150,9 +156,8 @@ export function clampToParent(child: Mandate, parent: Mandate): Mandate {
 
 export const mandateDigest = (m: Mandate) => createHash("sha256").update(canonicalJSON(m)).digest("hex");
 
-/** The scope a rule targets, by the same matching the core's applyProgression uses. */
-const targetIndex = (scopes: MandateScope[], rule: ProgressionRule) =>
-  scopes.findIndex((s) => s.action === rule.then.action && (rule.then.domain === undefined || s.domain === rule.then.domain));
+/** The scope a rule targets, as the core's applyProgression finds it: by action and exact area (none = area-less). */
+const targetIndex = (scopes: MandateScope[], rule: ProgressionRule) => scopes.findIndex((s) => s.action === rule.then.action && s.domain === rule.then.domain);
 
 /** Apply a rule's `set` to its target scope, merging limits exactly as the core does. */
 function applySet(scopes: MandateScope[], rule: ProgressionRule): MandateScope[] {
@@ -161,12 +166,6 @@ function applySet(scopes: MandateScope[], rule: ProgressionRule): MandateScope[]
   const next: MandateScope = { ...scopes[i], ...rule.then.set };
   if (scopes[i].limits || rule.then.set.limits) next.limits = { ...scopes[i].limits, ...rule.then.set.limits };
   return scopes.map((s, j) => (j === i ? next : s));
-}
-
-/** True when applying the rule to these scopes would grant more authority. */
-export function widens(rule: ProgressionRule, scopes: MandateScope[]): boolean {
-  const i = targetIndex(scopes, rule);
-  return i >= 0 && scopeWideningProblems(applySet(scopes, rule)[i], scopes[i]).length > 0;
 }
 
 /** True when `a` grants more than `b` anywhere. */
@@ -238,6 +237,7 @@ export class MandateBook {
   #overlay = new Map<AgentId, Overlay>();
   #delegatedFrom = new Map<AgentId, AgentId>();
   #lastFacts?: Record<string, number | string | null>;
+  #lastAt?: string;
   #resolveKey: () => KeyResolver;
   readonly changes: MandateChange[] = [];
 
@@ -276,7 +276,7 @@ export class MandateBook {
     if (from) this.#delegatedFrom.set(agent, from);
     // Keep narrowing in force across a version change: re-apply the latest facts to the new version.
     this.#overlay.delete(agent);
-    if (this.#lastFacts) this.#narrow(agent, this.#lastFacts);
+    if (this.#lastFacts) this.#narrow(agent, this.#lastFacts, this.#lastAt ?? m.issued_at);
     return { ok: true, problems: [] };
   }
 
@@ -317,16 +317,6 @@ export class MandateBook {
     return [...this.#delegatedFrom].filter(([, from]) => from === agent).map(([a]) => a);
   }
 
-  /** The version history of a grant: this id and every id it supersedes, newest first. */
-  lineage(id: string): string[] {
-    const out: string[] = [];
-    for (let m = this.#byId.get(id); m; m = m.supersedes ? this.#byId.get(m.supersedes) : undefined) {
-      if (out.includes(m.id)) break;
-      out.push(m.id);
-    }
-    return out.length ? out : [id];
-  }
-
   nextId(agent: AgentId): string {
     const n = this.#versions.filter((m) => m.subject === `agent:${agent}`).length + 1;
     return `mandate:ratingdesk:${agent}:v${n}`;
@@ -356,9 +346,9 @@ export class MandateBook {
     return Object.fromEntries([...this.#overlay].map(([a, o]) => [a, { mandate: o.basedOn, notes: o.notes }]));
   }
 
-  #narrow(agent: AgentId, facts: Record<string, number | string | null>): void {
+  #narrow(agent: AgentId, facts: Record<string, number | string | null>, at: string): void {
     const m = this.get(agent);
-    const r = applyProgression(m, { self: facts });
+    const r = applyProgression(m, { self: facts }, at);
     if (canonicalJSON(r.mandate.scopes) === canonicalJSON(m.scopes)) {
       this.#overlay.delete(agent);
       return;
@@ -375,15 +365,18 @@ export class MandateBook {
    */
   applySelfFacts(facts: Record<string, number | string | null>, at: string): { changes: MandateChange[]; proposals: WideningProposal[] } {
     this.#lastFacts = facts;
+    this.#lastAt = at;
     const agents = this.agents();
     const before = new Map(agents.map((a) => [a, this.effective(a).scopes]));
     const proposals: WideningProposal[] = [];
     for (const agent of agents) {
-      this.#narrow(agent, facts);
+      this.#narrow(agent, facts, at);
       if (this.#overlay.has(agent)) continue;
       const m = this.get(agent);
       if (m.revoked) continue;
-      const { refused } = applyProgression(m, { self: facts });
+      // Only the widenings the core refused because they rest on the company's own figures become requests for
+      // the issuer's signature; a rule refused as malformed is not something to sign.
+      const refused = applyProgression(m, { self: facts }, at).refused.filter((r) => r.rule.effect === "widen" && /own figures/.test(r.reason));
       if (!refused.length) continue;
       let scopes = m.scopes;
       for (const { rule } of refused) scopes = applySet(scopes, rule);
@@ -410,16 +403,13 @@ export class MandateBook {
   }
 
   /**
-   * The next version of an agent's mandate with the given scopes, unsigned, superseding the installed one.
-   * Widening rules the new scopes already satisfy are dropped, so nobody recomputing progression on the new
-   * version can mistake an old, lower threshold for a narrowing. Narrowing rules are kept.
+   * The next version of an agent's mandate with the given scopes, unsigned, superseding the installed one. It
+   * keeps every progression rule: a widen rule the new scopes already satisfy does nothing (core 0.2.1).
    */
   nextVersion(agent: AgentId, scopes: MandateScope[], at: string): Mandate {
     const cur = this.get(agent);
-    const root = this.#versions.find((m) => m.subject === cur.subject) ?? cur;
-    const progression = (cur.progression ?? []).filter((r) => !widens(r, root.scopes) || widens(r, scopes));
     const { signature: _unsigned, ...rest } = cur;
-    return { ...rest, id: this.nextId(agent), supersedes: cur.id, issued_at: at, scopes, progression };
+    return { ...rest, id: this.nextId(agent), supersedes: cur.id, issued_at: at, scopes };
   }
 
   /** Record a change made by an issuer (a signed version or a revocation). */
@@ -443,6 +433,7 @@ export class MandateBook {
       delegated_from: [...this.#delegatedFrom],
       overlay: [...this.#overlay],
       last_facts: this.#lastFacts,
+      last_at: this.#lastAt,
       changes: this.changes,
     };
   }
@@ -476,6 +467,7 @@ export class MandateBook {
     }
     for (const [a, o] of (s.overlay ?? []) as [AgentId, Overlay][]) this.#overlay.set(a, o);
     this.#lastFacts = s.last_facts as Record<string, number | string | null> | undefined;
+    this.#lastAt = s.last_at as string | undefined;
     this.changes.push(...((s.changes ?? []) as MandateChange[]));
     return problems;
   }

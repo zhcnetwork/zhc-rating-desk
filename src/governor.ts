@@ -14,7 +14,9 @@
 // The governor also enforces the kill switch: while halted, no new governed action may start.
 //
 // Reservations are written to disk on every change (live mode), so usage survives a restart; a data directory
-// without that file is rebuilt from the evidence log.
+// without that file is rebuilt from the evidence log. The core book keeps usage per scope and across the
+// `supersedes` versions of a grant, so a new mandate version can't reset a limit, and one scope's flows don't
+// count against another's cap.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname } from "node:path";
@@ -24,20 +26,7 @@ import type { AgentId } from "./config.ts";
 import type { EvidenceLog } from "./evidence-log.ts";
 import { mandateDigest, type MandateBook } from "./mandates.ts";
 import type { ApprovalItem, ApprovalKind, ApprovalQueue, GovernedRequest } from "./approvals.ts";
-import {
-  canonicalJSON,
-  ExposureBook,
-  selectScope,
-  type ActionRequest,
-  type DenyCode,
-  type Mandate,
-  type MandateAction,
-  type MandateScope,
-  type Reservation,
-  type UsageLedger,
-  type Verdict,
-  type ZHCEvent,
-} from "./zhc.ts";
+import { canonicalJSON, ExposureBook, scopeKey, selectScope, type DenyCode, type MandateAction, type Reservation, type ZHCEvent } from "./zhc.ts";
 
 export class HaltedError extends Error {
   constructor(reason: string) {
@@ -51,107 +40,6 @@ export type GovernedOutcome =
   | { status: "pending"; approval: ApprovalItem };
 
 export type ExecutionOutcome = { ok: true; reservation: string; mandate: string } | { ok: false; reason: string };
-
-const scopeKey = (s: MandateScope) => `${s.action}|${s.domain ?? "*"}`;
-
-interface Held {
-  mandates: string[];
-  amount: Reservation["amount"];
-  month: string;
-  day: string;
-  state: Reservation["state"];
-  /** The scope each mandate in the chain selected for this request, by mandate id. */
-  scopes: Record<string, string>;
-}
-
-/**
- * The core's ExposureBook, with usage keyed by mandate *grant* and *scope*:
- *  - Grant: usage under a mandate includes usage under every version it supersedes, so a new version (a signed
- *    widening, a re-issued delegation) can't reset a daily or monthly limit. The core keys usage by mandate id.
- *  - Scope: limits belong to a scope, but the core sums every reservation under a mandate, so in a mandate with
- *    several money scopes one scope's flows count against another's cap (billing's collections would exhaust its
- *    $1,500-a-month spend budget within a day). Here a reservation only counts against the scope each mandate in
- *    the chain selected for it. Reported upstream as a core bug.
- * Evaluation, holding, approval semantics and commit/release are the core's; only usage() is replaced.
- */
-class ScopedExposureBook extends ExposureBook {
-  #lineage: (id: string) => string[];
-  #held = new Map<string, Held>();
-  /** month|scope -> reservation ids, so usage() only looks at what can count. */
-  #index = new Map<string, Set<string>>();
-  #current?: Record<string, string>;
-
-  constructor(reservations: Reservation[], scopes: Record<string, Record<string, string>>, lineage: (id: string) => string[]) {
-    super(reservations);
-    this.#lineage = lineage;
-    for (const r of reservations) this.#track(r.id, r.mandates, r.amount, r.at, r.state, scopes[r.id] ?? {});
-  }
-
-  #track(id: string, mandates: string[], amount: Reservation["amount"], at: string, state: Reservation["state"], scopes: Record<string, string>): void {
-    const iso = new Date(at).toISOString();
-    const h: Held = { mandates, amount, month: iso.slice(0, 7), day: iso.slice(0, 10), state, scopes };
-    this.#held.set(id, h);
-    for (const key of new Set(Object.values(scopes))) {
-      const k = `${h.month}|${key}`;
-      if (!this.#index.has(k)) this.#index.set(k, new Set());
-      this.#index.get(k)!.add(id);
-    }
-  }
-
-  reserve(chain: Mandate[], req: ActionRequest, opts: { id: string; approved?: boolean }): { verdict: Verdict; held: boolean } {
-    const keys: Record<string, string> = {};
-    for (const m of chain) {
-      const picked = selectScope(m, req);
-      if ("scope" in picked) keys[m.id] = scopeKey(picked.scope);
-    }
-    this.#current = keys;
-    try {
-      const r = super.reserve(chain, req, opts);
-      if (r.held && req.amount) this.#track(opts.id, chain.map((m) => m.id), { ...req.amount }, req.at, "held", keys);
-      return r;
-    } finally {
-      this.#current = undefined;
-    }
-  }
-
-  commit(id: string): void {
-    super.commit(id);
-    const h = this.#held.get(id);
-    if (h && h.state === "held") h.state = "committed";
-  }
-
-  release(id: string): void {
-    super.release(id);
-    const h = this.#held.get(id);
-    if (h && h.state === "held") h.state = "released";
-  }
-
-  usage(mandateId: string, at: string): UsageLedger {
-    const out: UsageLedger = { day: {}, month: {} };
-    const t = Date.parse(at);
-    if (!Number.isFinite(t)) return out;
-    const iso = new Date(t).toISOString();
-    const day = iso.slice(0, 10);
-    const month = iso.slice(0, 7);
-    const grant = new Set(this.#lineage(mandateId));
-    const key = this.#current?.[mandateId];
-    const ids = key !== undefined ? this.#index.get(`${month}|${key}`) ?? new Set<string>() : [...this.#held.keys()];
-    for (const id of ids) {
-      const h = this.#held.get(id)!;
-      if (h.state === "released" || h.month !== month) continue;
-      const hit = h.mandates.find((m) => grant.has(m));
-      if (!hit || (key !== undefined && h.scopes[hit] !== key)) continue;
-      const c = h.amount.currency;
-      out.month[c] = (out.month[c] ?? 0) + h.amount.amount;
-      if (h.day === day) out.day[c] = (out.day[c] ?? 0) + h.amount.amount;
-    }
-    return out;
-  }
-
-  scopes(): Record<string, Record<string, string>> {
-    return Object.fromEntries([...this.#held].map(([id, h]) => [id, h.scopes]));
-  }
-}
 
 /** Evidence categories of money.moved, and the mandate action each one was authorized under. */
 const ACTION_FOR_CATEGORY: Partial<Record<string, MandateAction>> = {
@@ -171,7 +59,7 @@ export class Governor {
   #mandates: MandateBook;
   #approvals: ApprovalQueue;
   #halted: () => string | undefined;
-  #book: ScopedExposureBook;
+  #book: ExposureBook;
   #next = 1;
   #path?: string;
 
@@ -182,17 +70,17 @@ export class Governor {
     this.#approvals = deps.approvals;
     this.#halted = deps.halted;
     this.#path = deps.reservationsPath;
-    const lineage = (id: string) => this.#mandates.lineage(id);
+    // The book learns which versions supersede which from every installed version, and from each chain it sees.
+    const versions = [...deps.mandates.versions()];
     if (this.#path && existsSync(this.#path)) {
-      const saved = JSON.parse(readFileSync(this.#path, "utf8")) as { next: number; reservations: Reservation[]; scopes?: Record<string, Record<string, string>> };
+      const saved = JSON.parse(readFileSync(this.#path, "utf8")) as SavedReservations;
       const month = monthKey(this.#clock.now());
       // Usage only counts within the current day and month; held reservations are kept whatever their age.
-      const keep = saved.reservations.filter((r) => r.state === "held" || monthKey(new Date(r.at).toISOString()) === month);
-      this.#book = new ScopedExposureBook(keep, saved.scopes ?? {}, lineage);
+      const keep = migrate(saved).filter((r) => r.state === "held" || monthKey(new Date(r.at).toISOString()) === month);
+      this.#book = new ExposureBook(keep, versions);
       this.#next = saved.next;
     } else {
-      const rebuilt = this.#rebuildFromEvidence(deps.log.events);
-      this.#book = new ScopedExposureBook(rebuilt.reservations, rebuilt.scopes, lineage);
+      this.#book = new ExposureBook(this.#rebuildFromEvidence(deps.log.events), versions);
     }
   }
 
@@ -329,9 +217,9 @@ export class Governor {
     return this.#book.list().filter((r) => r.state === "held");
   }
 
-  /** What to write next to state.json so a restarted desk keeps its usage. */
-  snapshot(): { next: number; reservations: Reservation[]; scopes: Record<string, Record<string, string>> } {
-    return { next: this.#next, reservations: this.#book.list(), scopes: this.#book.scopes() };
+  /** What to write next to state.json so a restarted desk keeps its usage. Each reservation carries its scopes. */
+  snapshot(): { next: number; reservations: Reservation[] } {
+    return { next: this.#next, reservations: this.#book.list() };
   }
 
   /** Save to `path` (defaults to the live reservations file). */
@@ -361,10 +249,9 @@ export class Governor {
    * A data directory written before reservations were persisted: rebuild this month's committed usage from the
    * evidence log. Revenue is collected under money.collect (not service.deliver, as an earlier version had it).
    */
-  #rebuildFromEvidence(events: readonly ZHCEvent[]): { reservations: Reservation[]; scopes: Record<string, Record<string, string>> } {
+  #rebuildFromEvidence(events: readonly ZHCEvent[]): Reservation[] {
     const month = monthKey(this.#clock.now());
     const out: Reservation[] = [];
-    const scopes: Record<string, Record<string, string>> = {};
     for (const e of events) {
       if (e.type !== "money.moved" || !e.agent || monthKey(e.ts) !== month) continue;
       const action = ACTION_FOR_CATEGORY[e.category];
@@ -372,19 +259,42 @@ export class Governor {
       const agent = e.agent as AgentId;
       const mandate = e.mandate ?? (this.#mandates.has(agent) ? this.#mandates.get(agent).id : undefined);
       if (!mandate) continue;
-      // One version per grant: the event's own mandate, plus the current delegation parents (lineage covers older versions).
+      // One version per grant: the event's own mandate, plus the current delegation parents (the book follows
+      // `supersedes` from there to older versions).
       const chain = this.#mandates.has(agent) ? this.#mandates.chain(agent) : [];
-      const parents = chain.slice(1).map((m) => m.id);
-      const id = `rebuilt:${e.id}`;
-      out.push({ id, mandates: [mandate, ...parents], amount: { ...e.money }, at: e.ts, state: "committed" });
       // The scope each mandate selects for this action today; the evidence records the area.
       const req = { action, domain: e.domain ?? "finance", amount: e.money, at: e.ts };
-      scopes[id] = {};
-      for (const [i, m] of chain.entries()) {
+      const keys = chain.map((m) => {
         const picked = selectScope(m, req);
-        if ("scope" in picked) scopes[id][i === 0 ? mandate : m.id] = scopeKey(picked.scope);
-      }
+        return "scope" in picked ? scopeKey(picked.scope) : undefined;
+      });
+      out.push({
+        id: `rebuilt:${e.id}`,
+        mandates: [mandate, ...chain.slice(1).map((m) => m.id)],
+        // Without a scope for every link, the amount counts against every scope (the conservative reading).
+        scopes: chain.length && keys.every((k) => k !== undefined) ? (keys as string[]) : undefined,
+        amount: { ...e.money },
+        at: e.ts,
+        state: "committed",
+      });
     }
-    return { reservations: out, scopes };
+    return out;
   }
+}
+
+/** reservations.json as written by this version, or by 0.2.1-pre (a separate `scopes` map: id -> mandate -> scope). */
+interface SavedReservations {
+  next: number;
+  reservations: Reservation[];
+  scopes?: Record<string, Record<string, string>>;
+}
+
+/** Move an older file's per-reservation scope map into `Reservation.scopes`, aligned with `mandates`. */
+function migrate(saved: SavedReservations): Reservation[] {
+  return saved.reservations.map((r) => {
+    if (r.scopes || !saved.scopes?.[r.id]) return r;
+    const keys = r.mandates.map((m) => saved.scopes![r.id][m]);
+    // A reservation whose scopes aren't all known counts against every scope, as the core treats unknown ones.
+    return keys.every((k) => typeof k === "string") ? { ...r, scopes: keys } : r;
+  });
 }

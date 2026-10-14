@@ -23,7 +23,7 @@ Run the simulation and you get 90 days of the company's life in about ten second
 
 ```
 Day 27  ZH2·A [O3 D2 F1 R2] N2 S3 provisional   its score meets a pre-stated rule; the operator asks the human to sign
-Day 30  ZH2·A [O3 D2 F1 R2] N2 S3 measured      thirty days and 200+ events
+Day 31  ZH2·A [O3 D2 F1 R2] N2 S3 measured      thirty days of evidence and 200+ events
 Day 40  ZH3·A [O3 D2 F3 R2] N2 S3 measured      second price change under its own (human-signed) mandate
 Day 90  ZH3·A [O3 D2 F3 R2] N4 S3 measured      limited by O, D, R
 
@@ -55,8 +55,13 @@ pnpm approve apr-0001          # ...or: pnpm deny apr-0001 "reason"
 
 To pick up where the simulation left off, point the live service at its output. It resumes the same company,
 evidence log, signed mandates, reservations and (simulation-only, seed-derived) keys, verifies every mandate
-again, and scores the log at today's date. Launch-period evidence ages out of the 90-day window, so the live
-profile can be higher than the end-of-simulation one:
+again, and scores the log at today's date. The simulation's log on its own reads `provisional` today, not
+`measured`: "measured" needs the last event within 7 days of the scoring time, and the simulation ended on
+2026-09-28. The server's first heartbeat records fresh events as soon as it starts, so the live profile reads
+`measured` again within seconds; the time the desk was not running stays visible as uncovered time in R. Pending
+approvals from the simulation have long passed their escalation timeout, so they expire (deny) on that first
+pass. Launch-period evidence also ages out of the 90-day window, so the live profile can be higher than the
+end-of-simulation one:
 
 ```bash
 ZHC_DATA_DIR=out pnpm start
@@ -128,7 +133,7 @@ most `measured`.
 | `out/manifest.json` | The company manifest at the end of the run, with `validator_keys` and `signing_keys` |
 | `out/profile.json` | The final `ScoreReport`, as of the end of day 90; `pnpm test` re-derives it from `evidence.jsonl` with that explicit `asOf` |
 | `out/timeline.json` | The desk's own profile at the end of each day |
-| `out/attestations/*.json` | Every attestation the desk signed for customers (Ed25519; verify with `manifestKeyResolver(manifest)`) |
+| `out/attestations/*.json` | Every attestation the desk signed for customers (Ed25519; verify with `validatorKeyResolver(manifest)`) |
 | `out/mandates.json` | Every signed mandate version, the change log, and the signing keys |
 | `out/approvals.json` | Every item that went to the human, its binding, what they decided, and whether it executed |
 | `out/site-snapshot.json` | Final report, human involvement, timeline, captioned moments, stats, and the scenario disclosure |
@@ -234,13 +239,13 @@ flowchart LR
 
 | Protocol object | Where it lives here |
 |---|---|
-| **Manifest** | `src/manifest.ts`: built from live state, served at `/.well-known/zhc.json`. Publishes `validator_keys` (attestations) and `signing_keys` (the accountable human, and the assessor, which delegates). |
-| **Mandates** | `src/mandates.ts`: the human signs one launch mandate per role. A widening is a new version that `supersedes` the old one and carries the human's signature; the monitor's mandate is delegated and signed by the assessor (`parent` = the assessor's current version), re-issued whenever that version changes, and clamped to its approval bands. Every mandate is verified with `verifyMandate(manifestKeyResolver(manifest))` before it is installed, and again after a restart; an unsigned or badly signed one is refused. Narrowing rules apply as an overlay on the signed version. |
-| **Evaluation** | `src/governor.ts`: every governed action is reserved with `ExposureBook.reserve` on the role's full delegation chain, with the amount, tier, relative change and area the scopes need; the agent commits once the effect is confirmed and releases on failure. Reservations are persisted, so usage survives a restart (or is rebuilt from evidence, with collections under `money.collect`). |
+| **Manifest** | `src/manifest.ts`: built from live state, served at `/.well-known/zhc.json`. Publishes `validator_keys` (attestations, resolved with `validatorKeyResolver`) and `signing_keys` (mandates, resolved with `mandateKeyResolver`: the accountable human, and the assessor, which delegates). The two kinds of key are never interchangeable. |
+| **Mandates** | `src/mandates.ts`: the human signs one launch mandate per role. A widening is a new version that `supersedes` the old one and carries the human's signature; the monitor's mandate is delegated and signed by the assessor (`parent` = the assessor's current version), re-issued whenever that version changes, and clamped to its approval bands. Every mandate is verified with `verifyMandate(mandateKeyResolver(manifest))` before it is installed, and again after a restart; an unsigned or badly signed one is refused. Widening rules are marked `effect: "widen"` and narrowing rules `effect: "narrow"`; narrowing applies as an overlay on the signed version. |
+| **Evaluation** | `src/governor.ts`: every governed action is reserved with the core's `ExposureBook.reserve` on the role's full delegation chain, with the amount, tier, relative change and area the scopes need; the agent commits once the effect is confirmed and releases on failure. Usage is per scope and across a grant's versions. Reservations are persisted, so usage survives a restart (or is rebuilt from evidence, with collections under `money.collect`). |
 | **Evidence** | `src/evidence-log.ts`: every event is `seal()`ed onto the chain. Human-side evidence (decisions, interventions, complaints, the kill switch) is written by the governance layer. Incidents are `incident.opened` at detection and `incident.resolved` with `incident` pointing back. |
 | **Scoring** | `Desk.selfScore(asOf)`: `score()` over the desk's own log, always with an explicit time. Customers are scored with the same function as of the desk's clock. |
 | **Identity** | For measured and attested ratings, customer id = submitted manifest id = every event's `company`, or the desk refuses and refunds per policy (Codex A03). The attested subject is that id. |
-| **Attestations** | `src/agents/assessor.ts`: `issueAttestation()` with the validator key, `kid`, the SHA-256 of the manifest the profile was computed against, and `independence: { common_control: false, fee_depends_on_outcome: false }` with a note saying it is issuer-pays. Verification always uses a key resolver, never the key in the attestation. |
+| **Attestations** | `src/agents/assessor.ts`: `issueAttestation()` with the validator key, `kid`, the SHA-256 of the manifest the profile was computed against, and `independence: { common_control: false, fee_depends_on_outcome: false }` with a note saying it is issuer-pays. Verification always uses `validatorKeyResolver`, never the key in the attestation. |
 | **Counterparty check** | `OperatorAgent.counterpartyCheck()`: fetch a company's manifest and published evidence, verify the chain, recompute its profile as of now (its published rating), then `evaluate()` with the `counterparty` fields. |
 | **Progression** | `OperatorAgent.reviewMandates()`: applies the desk's score to every mandate. Narrowing takes effect (`mandate.changed`, `cause: progression`); a refused widening becomes a signature request; the human's signature makes `mandate.changed`, `change: widened`, `cause: issuer`. |
 | **O5 evidence** | The monitoring launch is reviewed after 21 days by a test stated in `src/config.ts` (subscribers, and monitoring revenue against its attributed costs, both read from the books) and recorded as `process.changed` with `evaluated: true` and the outcome the test produced. |
@@ -274,10 +279,16 @@ The scripted beats are in `sim/world.ts` (`at(day, hour, ...)`), each one callin
 deployment uses. Everything else (arrivals, prices, conversions, which customers come back) follows from the
 seeded random stream and the roles' rules.
 
-### Gaps in the core this repo found (v0.2.1, reported upstream, worked around here)
+### Gaps in the core this repo found (fixed upstream)
 
-- `ExposureBook` sums usage per mandate id, while limits belong to scopes. In a mandate with several money scopes, one scope's flows count against another's cap (billing's collections exhausted its $1,500-a-month spend budget within a day). It also doesn't follow `supersedes`, so a new mandate version starts with no usage. `src/governor.ts` keys usage by (mandate lineage, selected scope).
-- `score()` requires `asOf` and reports `evidence_gap_hours`, but a log that stopped weeks ago is still `measured` as of today while enough of it remains in the window: assurance doesn't depend on freshness. The desk doesn't add a freshness rule of its own.
+Building the desk on core 0.2.1 found these; the core fixed them, and the desk now relies on the core directly:
+
+- `ExposureBook` summed usage per mandate id, while limits belong to scopes, and didn't follow `supersedes`. It now
+  keeps usage per scope and across a grant's versions, so collections don't use up the spend budget and a new
+  mandate version can't reset a limit.
+- A lower widening rule that still held could narrow a version the human had signed wider. Rules now say what they
+  are for (`effect: "widen" | "narrow"`); a satisfied widen rule does nothing.
+- An old log could still read `measured` as of today. "measured" now needs the last event within 7 days of `asOf`.
 
 ---
 
