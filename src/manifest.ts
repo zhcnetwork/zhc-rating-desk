@@ -50,8 +50,10 @@ export function buildManifest(state: {
     id: DESK_ID,
     name: DESK_NAME,
     url: DESK_URL,
-    legal: { entity_name: "ZH Rating Desk (reference implementation and test harness; no legal entity)", jurisdiction: "US-WY", form: "LLC" },
-    accountable_human: { name: "Accountable human of record", contact: ACCOUNTABLE_HUMAN },
+    // No legal entity, so no legal form.
+    legal: { entity_name: "ZH Rating Desk (reference implementation and test harness; no legal entity)", jurisdiction: "US-WY" },
+    // A role address, not a personal one (PROTOCOL §2). The mandate issuer id stays ACCOUNTABLE_HUMAN.
+    accountable_human: { name: "Accountable human of record", contact: `board@${new URL(DESK_URL).hostname}` },
     charter: {
       mission:
         "Exercise every ZHC Protocol rule under adversarial scenarios: rate simulated autonomous companies on the ZH Maturity Model, and run on the same rules ourselves. " +
